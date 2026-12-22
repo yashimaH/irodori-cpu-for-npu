@@ -15,6 +15,11 @@
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -67,6 +72,14 @@ fs::path executable(std::error_code & e) {
     }
     path.resize(std::strlen(path.c_str()));
     return fs::canonical(path, e);
+#elif defined(_WIN32)
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        e = std::make_error_code(std::errc::no_such_file_or_directory);
+        return {};
+    }
+    return fs::canonical(fs::path(buf), e);
 #else
     return fs::canonical("/proc/self/exe", e);
 #endif
@@ -75,6 +88,9 @@ fs::path executable(std::error_code & e) {
 // The installer's folder of this binary, ~/.local/share/irodori-cpu/<version>/, or empty when it was put elsewhere.
 fs::path installed_root() {
     const char * home = std::getenv("HOME");
+#ifdef _WIN32
+    if (!home) home = std::getenv("USERPROFILE");
+#endif
     std::error_code e;
     const fs::path self = executable(e);
     if (!home || e) return {};
@@ -114,9 +130,13 @@ int update(int argc, char ** argv) {
     std::fprintf(stderr, "irodori-cpu %s is out (this is %s); installing it\n", newest.c_str(), current.c_str());
     const ReleaseSource source{std::string("https://github.com/") + kRepository + "/releases/download", "=https", parse_signing_keys(kReleaseKeys)};
     const fs::path root = installed_root();
-    const fs::path bin = fs::path(std::getenv("HOME")) / ".local" / "bin";
+    const char * home = std::getenv("HOME");
+#ifdef _WIN32
+    if (!home) home = std::getenv("USERPROFILE");
+#endif
+    const fs::path bin = fs::path(home ? home : "") / ".local" / "bin";
     const std::string signer = install_release(source, newest, root, bin);
-    std::fprintf(stderr, "Installed irodori-cpu %s, signed with the key %s, in %s.\n", newest.c_str(), signer.c_str(), root.c_str());
+    std::fprintf(stderr, "Installed irodori-cpu %s, signed with the key %s, in %s.\n", newest.c_str(), signer.c_str(), root.string().c_str());
     return 0;
 }
 

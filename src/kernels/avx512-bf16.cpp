@@ -1,12 +1,28 @@
+#include <cstring>
 #include "avx512-attention-bf16.h"
 #include "avx512-bf16.h"
 
 namespace irodori::avx512 {
 
 struct Native {
-    static __m256i narrow(__m512 x) { return (__m256i) _mm512_cvtneps_pbh(x); }
-    static __m512i pair(__m512 hi, __m512 lo) { return (__m512i) _mm512_cvtne2ps_pbh(hi, lo); }
-    static __m512 add(__m512 acc, __m512i a, __m512i b) { return _mm512_dpbf16_ps(acc, (__m512bh) a, (__m512bh) b); }
+    static __m256i narrow(__m512 x) {
+        __m256bh bh = _mm512_cvtneps_pbh(x);
+        __m256i r;
+        std::memcpy(&r, &bh, sizeof(r));
+        return r;
+    }
+    static __m512i pair(__m512 hi, __m512 lo) {
+        __m512bh bh = _mm512_cvtne2ps_pbh(hi, lo);
+        __m512i r;
+        std::memcpy(&r, &bh, sizeof(r));
+        return r;
+    }
+    static __m512 add(__m512 acc, __m512i a, __m512i b) {
+        __m512bh ab, bb;
+        std::memcpy(&ab, &a, sizeof(ab));
+        std::memcpy(&bb, &b, sizeof(bb));
+        return _mm512_dpbf16_ps(acc, ab, bb);
+    }
 };
 
 void run_bf16(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,

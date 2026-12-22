@@ -52,6 +52,9 @@ void register_voices(CommandLine & o) {
     fs::path dir = o.voices_dir;
     if (dir.empty()) {
         const char * home = std::getenv("HOME");
+#ifdef _WIN32
+        if (!home || !*home) home = std::getenv("USERPROFILE");
+#endif
         if (!home || !*home) return;
         dir = fs::path(home) / ".local/share/irodori-cpu/voices";
         if (!fs::exists(dir)) return;

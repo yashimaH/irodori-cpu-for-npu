@@ -3,6 +3,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/stat.h>
@@ -10,9 +16,94 @@
 #include <unistd.h>
 
 extern char ** environ;
+#endif
 
 namespace irodori {
 
+#ifdef _WIN32
+namespace {
+
+std::string quote_win_arg(const std::string & a) {
+    if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
+    std::string out = "\"";
+    for (size_t i = 0; i < a.size();) {
+        size_t bs = 0;
+        while (i < a.size() && a[i] == '\\') { bs++; i++; }
+        if (i == a.size()) {
+            out.append(bs * 2, '\\');
+        } else if (a[i] == '"') {
+            out.append(bs * 2 + 1, '\\');
+            out.push_back('"');
+            i++;
+        } else {
+            out.append(bs, '\\');
+            out.push_back(a[i++]);
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+}  // namespace
+
+Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
+    Finished f;
+    if (args.empty()) return f;
+    std::string cmdline;
+    for (size_t i = 0; i < args.size(); i++) {
+        if (i) cmdline.push_back(' ');
+        cmdline += quote_win_arg(args[i]);
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE nul_err = quiet ? CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
+    HANDLE pipe_r = nullptr, pipe_w = nullptr;
+    if (capture) {
+        if (!CreatePipe(&pipe_r, &pipe_w, &sa, 0)) {
+            if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+            if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
+            return f;
+        }
+        SetHandleInformation(pipe_r, HANDLE_FLAG_INHERIT, 0);
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul_in;
+    si.hStdOutput = capture ? pipe_w : GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdError = quiet ? nul_err : GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+    const BOOL ok = CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    if (capture) CloseHandle(pipe_w);
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
+    if (!ok) {
+        if (capture) CloseHandle(pipe_r);
+        return f;
+    }
+    if (capture) {
+        char buffer[4096];
+        DWORD n = 0;
+        while (ReadFile(pipe_r, buffer, sizeof buffer, &n, nullptr) && n > 0) f.out.append(buffer, n);
+        CloseHandle(pipe_r);
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    f.code = (int) code;
+    return f;
+}
+
+bool on_path(const std::string & program) {
+    char buf[MAX_PATH];
+    if (SearchPathA(nullptr, program.c_str(), ".exe", MAX_PATH, buf, nullptr) > 0) return true;
+    return SearchPathA(nullptr, program.c_str(), nullptr, MAX_PATH, buf, nullptr) > 0;
+}
+#else
 Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
     Finished f;
     int pipe_fds[2] = {-1, -1};
@@ -66,5 +157,6 @@ bool on_path(const std::string & program) {
     }
     return false;
 }
+#endif
 
 }  // namespace irodori

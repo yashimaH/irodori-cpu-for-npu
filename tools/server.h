@@ -17,6 +17,9 @@ struct CommandLine {
     int threads = 0;
     int parallel = 1;  // syntheses at once (--parallel), each on threads() / parallel threads
     bool low_memory = false;
+    bool force_npu = false;
+    bool force_cpu = false;
+    std::string xclbin;
     Precisions precision{Precision::Int8, Precision::Int8, Precision::F32};
 
     http::Config http;

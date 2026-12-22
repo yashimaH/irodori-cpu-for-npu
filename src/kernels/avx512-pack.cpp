@@ -222,8 +222,6 @@ void transpose_u32_panel(const uint32_t * src, int64_t src_stride, int64_t rows,
     }
 }
 
-inline __mmask16 lanes(int64_t n) { return n >= 16 ? (__mmask16) 0xffff : n <= 0 ? (__mmask16) 0 : (__mmask16) ((1u << n) - 1); }
-
 /** quantize() of n values given precomputed max(|v|), 16 at a time, and the sum of the int8 values. */
 float quantize_row(const float * v, int64_t n, int64_t padded, float m, int8_t * q, int32_t * sum) {
     const __m512 inverse = _mm512_set1_ps(m > 0 ? 127.0f / m : 0.0f);

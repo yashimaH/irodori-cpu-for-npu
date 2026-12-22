@@ -66,6 +66,7 @@ struct Packed {
     Pages<uint8_t> store;
     std::vector<float> scales;    // int8: a scale per output channel and tap
     std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such row's values
+    std::shared_ptr<void> extra;  // optional backend-specific weight handle (e.g., NPU)
 };
 
 /** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */
@@ -195,6 +196,9 @@ struct Kernels {
     /** attention with q, k, v and the softmax's weights rounded to BF16 for vdpbf16ps. */
     void (*attention_bf16)(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads,
                            int64_t head_dim, float scale, float * y) = nullptr;
+
+    /** Optional pre-packing hook for stacked linear groups (e.g., NPU device BOs). */
+    void (*prepare_group)(const Packed * const * ws, int n) = nullptr;
 
     /** Which of attention and attention_bf16 the DiT runs (kernels_at()). */
     Precision attention_precision = Precision::F32;

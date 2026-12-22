@@ -73,6 +73,10 @@ private:
 
     std::string path_;
     void * map_ = nullptr;
+#ifdef _WIN32
+    void * file_handle_ = nullptr;
+    void * map_handle_ = nullptr;
+#endif
     size_t size_ = 0;
     std::map<std::string, Value> values_;
     std::map<std::string, Tensor> tensors_;

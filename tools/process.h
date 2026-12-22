@@ -1,5 +1,11 @@
 #pragma once
 
+#ifdef _MSC_VER
+#if __has_include(<../ucrt/process.h>)
+#include <../ucrt/process.h>
+#endif
+#endif
+
 #include <string>
 #include <vector>
 

@@ -16,7 +16,9 @@
 #include <charconv>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,6 +34,9 @@
 #include "synthesizer.h"
 #include "wav.h"
 #include "worker.h"
+#ifdef IRODORI_NPU
+#include "kernels/npu_gemm.h"
+#endif
 
 namespace irodori {
 
@@ -90,6 +95,17 @@ CommandLine parse(int argc, char ** argv) {
         } else if (a == "--low-memory") {
             if (has_inline) throw std::runtime_error("--low-memory takes no value");
             o.low_memory = true;
+        } else if (a == "--npu") {
+            if (has_inline) throw std::runtime_error("--npu takes no value");
+            o.force_npu = true;
+            o.force_cpu = false;
+        } else if (a == "--cpu") {
+            if (has_inline) throw std::runtime_error("--cpu takes no value");
+            o.force_cpu = true;
+            o.force_npu = false;
+        } else if (a == "--xclbin") {
+            o.xclbin = value();
+            if (o.xclbin.empty()) throw std::runtime_error("--xclbin needs a file");
         } else if (a == "--threads") {
             o.threads = std::stoi(value());
         } else if (a == "--parallel" && std::string(argv[1]) != "say") {
@@ -234,18 +250,51 @@ int serve(int argc, char ** argv) {
         // Before the threads start, so that they share one arena that gives its freed memory back.
         if (o.low_memory) configure_low_memory_allocator();
         if (o.threads > 0) set_threads(o.threads);
+        if (!o.xclbin.empty()) {
+#ifdef IRODORI_NPU
+            npu_set_xclbin(o.xclbin);
+#else
+            throw std::runtime_error("--xclbin requires a build with -DIRODORI_NPU=ON");
+#endif
+        }
+        if (o.force_npu) {
+#ifdef _WIN32
+            _putenv_s("IRODORI_NO_NPU", "");
+            _putenv_s("IRODORI_KERNELS", "npu");
+#else
+            unsetenv("IRODORI_NO_NPU");
+            setenv("IRODORI_KERNELS", "npu", 1);
+#endif
+        } else if (o.force_cpu) {
+#ifdef _WIN32
+            _putenv_s("IRODORI_NO_NPU", "1");
+#else
+            setenv("IRODORI_NO_NPU", "1", 1);
+#endif
+        }
         const char * why = nullptr;
-        const Kernels kernels = select_kernels(o.precision, &why);
+        const Kernels kernels = command == "options" ? plain_kernels() : select_kernels(o.precision, &why);
         const std::string lanes =
             o.parallel > 1 ? ", " + std::to_string(o.parallel) + " syntheses at once on " + std::to_string(lane_threads(o.parallel)) + " threads each" : "";
         if (command != "options") {
             std::fprintf(stderr, "kernels: %s (%s), %s, %d threads (%s)%s%s\n", kernels.name, why, precisions_name(o.precision).c_str(), threads(),
                          threads_reason().c_str(), lanes.c_str(), o.low_memory ? ", low-memory" : "");
         }
-        const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
-            return f.first == "codec_decoder" && f.second == kFastDecoder;
-        });
-        o.fast_path = fast_decoder_file(fast && command != "options").string();
+        {
+            namespace fs = std::filesystem;
+            if (const char * env_fast = std::getenv("IRODORI_FAST_DECODER"); env_fast && *env_fast && fs::is_regular_file(env_fast)) {
+                o.fast_path = env_fast;
+            } else if (o.model.size() > 5 && o.model.compare(o.model.size() - 5, 5, ".gguf") == 0) {
+                const fs::path sibling = fs::path(o.model).parent_path() / "fast-24k.gguf";
+                if (fs::is_regular_file(sibling)) o.fast_path = sibling.string();
+            }
+        }
+        if (o.fast_path.empty()) {
+            const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
+                return f.first == "codec_decoder" && f.second == kFastDecoder;
+            });
+            o.fast_path = fast_decoder_file(fast && command != "options").string();
+        }
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
         if (command == "options") {

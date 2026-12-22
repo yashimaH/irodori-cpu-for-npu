@@ -96,6 +96,10 @@ Dit::Dit(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels), 
                                "attn_v_speaker", "ffn_gate", "ffn_up", "ffn_down"}) {
             linears_.add(b + w);
         }
+        linears_.prepare_group({b + "attn_q", b + "attn_k", b + "attn_v", b + "attn_gate"});
+        linears_.prepare_group({b + "attn_o"});
+        linears_.prepare_group({b + "ffn_gate", b + "ffn_up"});
+        linears_.prepare_group({b + "ffn_down"});
         for (const char * w : {"attn_k_caption", "attn_v_caption", "attn_k_style", "attn_v_style"}) {
             if (m_.has_tensor(b + w)) linears_.add(b + w);
         }

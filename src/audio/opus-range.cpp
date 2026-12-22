@@ -9,7 +9,7 @@ namespace irodori::audio::celt {
 namespace {
 
 int bit_length(uint32_t x) {
-    return 32 - __builtin_clz(x);
+    return 32 - clz32(x);
 }
 
 }  // namespace

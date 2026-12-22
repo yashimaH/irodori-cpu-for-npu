@@ -17,7 +17,9 @@
 #include "kernels.h"
 #include "numeric.h"
 
-#if defined(__clang__)
+#if defined(_MSC_VER)
+#define SPECTRAL_UNROLL
+#elif defined(__clang__)
 #define SPECTRAL_UNROLL _Pragma("unroll")
 #else
 #define SPECTRAL_UNROLL _Pragma("GCC unroll 16")

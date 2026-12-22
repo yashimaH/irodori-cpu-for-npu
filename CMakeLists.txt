@@ -6,6 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
+if(MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    add_compile_options(/utf-8)
+endif()
 find_package(Threads REQUIRED)
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 # What `update` trusts and where it looks, compiled in; a rehearsal of the release steps builds with others.
@@ -16,6 +20,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${IRODORI_RELEASE
 configure_file(tools/release-keys.h.in ${CMAKE_BINARY_DIR}/generated/release-keys.h @ONLY)
 # A release runs on any Linux with the glibc it was built against or later, without the compiler's libraries.
 option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
+option(IRODORI_NPU "Enable AMD XDNA2 NPU backend via XRT and audio_gemm.xclbin" OFF)
+
+if(IRODORI_NPU AND MSVC)
+    # FastFlowLM's prebuilt aiebu_static.lib is compiled with /MT (static CRT).
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 add_library(irodori STATIC
     src/gguf.cpp
@@ -93,7 +103,11 @@ add_library(irodori STATIC
 function(add_isa NAME FLAGS)
     add_library(${NAME} OBJECT ${ARGN})
     target_include_directories(${NAME} PRIVATE src)
-    target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    if(MSVC)
+        target_compile_options(${NAME} PRIVATE /W3 /wd4068 ${FLAGS})
+    else()
+        target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(linked ${CMAKE_BINARY_DIR}/${NAME}.o)
         add_custom_command(OUTPUT ${linked}
@@ -117,14 +131,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
         set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "-mamx-tile;-mamx-int8;-mamx-bf16")
     endif()
-    add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
-    set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
-    set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
-    # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
-    add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
-        src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
-        src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
-    add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
+    if(MSVC)
+        add_isa(kernels-avx512 "/arch:AVX512" ${AVX512_SOURCES})
+        add_isa(kernels-avx2 "/arch:AVX2;/fp:precise"
+            src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
+        add_isa(kernels-avx-vnni "/arch:AVX2;/fp:precise" src/kernels/avx-vnni.cpp)
+    else()
+        add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
+        set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
+        set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
+        # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
+        add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
+            src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
+        add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
+    endif()
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
@@ -161,8 +183,44 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     endif()
 endif()
 target_include_directories(irodori PUBLIC src)
-target_compile_options(irodori PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(irodori PRIVATE /W3 /wd4068)
+else()
+    target_compile_options(irodori PRIVATE -Wall -Wextra)
+endif()
 target_link_libraries(irodori PUBLIC Threads::Threads)
+
+if(IRODORI_NPU)
+    set(IRODORI_XRT_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/XRT/src/runtime_src/core/include")
+    set(IRODORI_XRT_LIB "${IRODORI_NPU_DEPS_ROOT}/xrtNPUfromDLL/xrt_coreutil.lib")
+    set(IRODORI_BOOST_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/boost_1_88_0")
+    set(IRODORI_AIEBU_LIB "${IRODORI_FLM_ROOT}/src/lib/xrt/aiebu_static.lib")
+    set(IRODORI_FLM_INCLUDE "${IRODORI_FLM_ROOT}/flm-dev-kit/FLM_DLL/include")
+    set(IRODORI_AUDIO_GEMM_INCLUDE "${IRODORI_FLM_ROOT}/flm-dev-kit/FLM_DLL/detail/qwen3_asr_npu/audio")
+    set(IRODORI_AUDIO_GEMM_XCLBIN "${IRODORI_FLM_ROOT}/src/xclbins/Confucius4-R2T2-NPU2/audio_gemm.xclbin")
+
+    foreach(_req IN ITEMS "${IRODORI_XRT_INCLUDE}/xrt/xrt_bo.h" "${IRODORI_XRT_LIB}" "${IRODORI_BOOST_INCLUDE}/boost/any.hpp"
+                          "${IRODORI_AIEBU_LIB}" "${IRODORI_FLM_INCLUDE}/npu_utils/npu_utils.hpp"
+                          "${IRODORI_AUDIO_GEMM_INCLUDE}/qwen3_asr_audio_gemm_seq.hpp" "${IRODORI_AUDIO_GEMM_XCLBIN}")
+        if(NOT EXISTS "${_req}")
+            message(FATAL_ERROR "IRODORI_NPU=ON missing required file: ${_req}")
+        endif()
+    endforeach()
+
+    target_sources(irodori PRIVATE src/kernels/npu_gemm.cpp)
+    target_compile_definitions(irodori PUBLIC IRODORI_NPU=1)
+    set_source_files_properties(src/kernels/npu_gemm.cpp PROPERTIES
+        COMPILE_DEFINITIONS "DISABLE_ABI_CHECK=1;__WINDOWS__;_ENABLE_EXTENDED_ALIGNED_STORAGE;IRODORI_DEFAULT_XCLBIN=\"${IRODORI_AUDIO_GEMM_XCLBIN}\""
+        COMPILE_OPTIONS "$<$<BOOL:${MSVC}>:/arch:AVX512;/wd4244;/wd4267;/wd4018>"
+    )
+    target_include_directories(irodori PRIVATE
+        "${IRODORI_XRT_INCLUDE}"
+        "${IRODORI_BOOST_INCLUDE}"
+        "${IRODORI_FLM_INCLUDE}"
+        "${IRODORI_AUDIO_GEMM_INCLUDE}"
+    )
+    target_link_libraries(irodori PUBLIC "${IRODORI_XRT_LIB}" "${IRODORI_AIEBU_LIB}")
+endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     add_executable(peak bench/peak.cpp)
@@ -190,12 +248,19 @@ target_link_libraries(stage-profile PRIVATE irodori)
 # What `update` checks a release with, and its tests.
 add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p256.cpp tools/sha256.cpp tools/sha512.cpp tools/process.cpp)
 target_include_directories(irodori-release PUBLIC tools)
-target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(irodori-release PRIVATE /W3)
+else()
+    target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+endif()
 
 add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/worker.cpp tools/models.cpp tools/voice.cpp tools/update.cpp
     tools/http.cpp tools/server.cpp tools/speech-output.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
+if(WIN32)
+    target_link_libraries(irodori-cpu PRIVATE ws2_32 shell32)
+endif()
 if(IRODORI_STATIC_RUNTIME)
     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
 endif()
@@ -248,3 +313,13 @@ add_executable(opus-check tests/opus-check.cpp)
 target_link_libraries(opus-check PRIVATE irodori)
 add_executable(audio-check tests/audio-check.cpp)
 target_link_libraries(audio-check PRIVATE irodori)
+
+if(IRODORI_NPU)
+    foreach(_npu_target IN ITEMS irodori-cpu stage-profile kernels-check)
+        add_custom_command(TARGET ${_npu_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${IRODORI_AUDIO_GEMM_XCLBIN}"
+                "$<TARGET_FILE_DIR:${_npu_target}>/audio_gemm.xclbin"
+        )
+    endforeach()
+endif()

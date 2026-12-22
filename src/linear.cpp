@@ -86,4 +86,12 @@ void Linears::apply_group(const std::vector<float> & x, int64_t rows,
     k_.linear_group(x.data(), rows, outs.data(), (int) outs.size(), mod, work_ptr);
 }
 
+void Linears::prepare_group(std::initializer_list<std::string> weights) const {
+    if (!k_.prepare_group || weights.size() == 0) return;
+    std::vector<const Packed *> ws;
+    ws.reserve(weights.size());
+    for (const std::string & name : weights) ws.push_back(&get(name).w);
+    k_.prepare_group(ws.data(), (int) ws.size());
+}
+
 }  // namespace irodori

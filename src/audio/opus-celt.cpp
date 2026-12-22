@@ -25,7 +25,7 @@ void Encoder::encode(Range & range, const float * samples, int budget) {
         }
         range.flag(pitch.gain > 0, 1);
         if (pitch.gain) {
-            const int octave = 27 - __builtin_clz(pitch.period + 1);
+            const int octave = 27 - clz32(uint32_t(pitch.period + 1));
             range.uniform(octave, 6);
             range.raw(pitch.period + 1 - (16 << octave), 4 + octave);
             range.raw(pitch.gain - 1, 3);

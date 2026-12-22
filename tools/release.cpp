@@ -3,10 +3,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "process.h"
 #include "sha256.h"
@@ -26,9 +34,22 @@ namespace {
 class Work {
 public:
     explicit Work(const fs::path & root) {
+#ifdef _WIN32
+        std::random_device rd;
+        for (int tries = 0; tries < 64; tries++) {
+            const fs::path candidate = root / (".update-" + std::to_string(rd()));
+            std::error_code e;
+            if (fs::create_directory(candidate, e) && !e) {
+                path_ = candidate;
+                return;
+            }
+        }
+        refuse("cannot make a folder in " + root.string());
+#else
         std::string pattern = (root / ".update-XXXXXX").string();
         if (!mkdtemp(pattern.data())) refuse("cannot make a folder in " + root.string());
         path_ = pattern;
+#endif
     }
     ~Work() {
         std::error_code e;
@@ -157,7 +178,11 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
     // The link is made beside the old one and renamed over it, so that irodori-cpu is never missing from PATH.
     const fs::path target = root / version;
     const fs::path link = bin / "irodori-cpu";
+#ifdef _WIN32
+    const fs::path next = bin / (".irodori-cpu." + std::to_string(GetCurrentProcessId()));
+#else
     const fs::path next = bin / (".irodori-cpu." + std::to_string(getpid()));
+#endif
     std::error_code e;
     if (fs::read_symlink(link, e) == target / "irodori-cpu") refuse("irodori-cpu " + version + " is installed already");
     fs::remove_all(target);

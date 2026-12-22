@@ -80,7 +80,7 @@ constexpr int reach = max_lag + 12;
 
 // The signal less its short-term prediction, from `reach` samples before the frame to its end.
 std::array<float, reach + frame> whiten(const float * x) {
-    constexpr int length = past - 160 + frame + ahead;
+    static constexpr int length = past - 160 + frame + ahead;
     static const auto window = [] {
         std::array<float, length> w;
         for (int i = 0; i < length; ++i) w[i] = float(std::sin(pi * (i + 0.5) / length));
@@ -108,7 +108,7 @@ struct Pitch {
 
 Pitch find_pitch(const std::array<float, reach + frame> & r) {
     // By the lag of each subframe, held at its limits past them.
-    constexpr int margin = 9, lags = max_lag - min_lag + 1;
+    static constexpr int margin = 9, lags = max_lag - min_lag + 1;
     std::array<std::array<float, lags + 2 * margin>, subframes> product, energy;
     float own = 1;
     for (int k = 0; k < subframes; ++k) {
@@ -156,7 +156,7 @@ Pitch find_pitch(const std::array<float, reach + frame> & r) {
                 possible |= (std::max(sum, 0.0f) * sum > limit * limit * power) << j;
             }
             for (; possible; possible &= possible - 1) {
-                const int j = __builtin_ctz(possible);
+                const int j = ctz32(uint32_t(possible));
                 const float strength = p[j] / std::sqrt(e[j]), score = strength - bias[i + j] - rare;
                 if (score > highest) {
                     highest = score;

@@ -3,6 +3,14 @@
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 #include "models.h"
 #include "serve.h"
@@ -29,6 +37,27 @@ const char * kUsage =
 }  // namespace
 
 int main(int argc, char ** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> utf8_args;
+    std::vector<char *> utf8_argv;
+    int wargc = 0;
+    if (LPWSTR * wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
+        utf8_args.reserve(wargc);
+        utf8_argv.reserve(wargc + 1);
+        for (int i = 0; i < wargc; i++) {
+            const int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string s(n > 0 ? (size_t) (n - 1) : 0, '\0');
+            if (n > 1) WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s.data(), n, nullptr, nullptr);
+            utf8_args.push_back(std::move(s));
+        }
+        LocalFree(wargv);
+        for (std::string & s : utf8_args) utf8_argv.push_back(s.data());
+        utf8_argv.push_back(nullptr);
+        argc = wargc;
+        argv = utf8_argv.data();
+    }
+#endif
     const std::string command = argc > 1 ? argv[1] : "";
     if (command == "worker" || command == "say" || command == "serve" || command == "options") return irodori::serve(argc, argv);
     try {
@@ -38,7 +67,7 @@ int main(int argc, char ** argv) {
         }
         if (command == "pull") {
             if (argc < 3) throw std::runtime_error("usage: irodori-cpu pull NAME[:TYPE]...");
-            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).c_str());
+            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).string().c_str());
             return 0;
         }
         if (command == "voice") return irodori::voice(argc, argv);

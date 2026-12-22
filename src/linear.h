@@ -38,6 +38,9 @@ public:
                      std::initializer_list<std::pair<std::string, std::vector<float> *>> targets,
                      const RmsModulate * mod = nullptr, std::vector<float> * work = nullptr) const;
 
+    /** Pre-packs a group of linear layers together for backends that benefit from stacked weight buffers (e.g. NPU). */
+    void prepare_group(std::initializer_list<std::string> weights) const;
+
     int64_t out(const std::string & weight) const { return get(weight).out; }
 
 private:

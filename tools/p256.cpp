@@ -1,10 +1,42 @@
 #include "p256.h"
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 namespace irodori {
 
 namespace {
 
+#ifndef _MSC_VER
 using u128 = unsigned __int128;
+#endif
+
+inline uint64_t mul_add2(uint64_t a, uint64_t b, uint64_t c1, uint64_t c2, uint64_t & lo) {
+#ifdef _MSC_VER
+    uint64_t hi = 0;
+    lo = _umul128(a, b, &hi);
+    unsigned char carry = _addcarry_u64(0, lo, c1, &lo);
+    hi += carry;
+    carry = _addcarry_u64(0, lo, c2, &lo);
+    hi += carry;
+    return hi;
+#else
+    const u128 x = (u128) a * b + c1 + c2;
+    lo = (uint64_t) x;
+    return (uint64_t) (x >> 64);
+#endif
+}
+
+inline uint64_t add2(uint64_t a, uint64_t b, uint64_t & lo) {
+#ifdef _MSC_VER
+    return _addcarry_u64(0, a, b, &lo);
+#else
+    const u128 x = (u128) a + b;
+    lo = (uint64_t) x;
+    return (uint64_t) (x >> 64);
+#endif
+}
 
 // A number below 2^256, its least significant 64 bits first.
 struct U256 {
@@ -27,6 +59,11 @@ bool less(const U256 & a, const U256 & b) {
 }
 
 uint64_t add_into(U256 & r, const U256 & a, const U256 & b) {
+#ifdef _MSC_VER
+    unsigned char carry = 0;
+    for (int i = 0; i < 4; i++) carry = _addcarry_u64(carry, a.v[i], b.v[i], &r.v[i]);
+    return carry;
+#else
     uint64_t carry = 0;
     for (int i = 0; i < 4; i++) {
         const u128 x = (u128) a.v[i] + b.v[i] + carry;
@@ -34,9 +71,15 @@ uint64_t add_into(U256 & r, const U256 & a, const U256 & b) {
         carry = (uint64_t) (x >> 64);
     }
     return carry;
+#endif
 }
 
 uint64_t sub_into(U256 & r, const U256 & a, const U256 & b) {
+#ifdef _MSC_VER
+    unsigned char borrow = 0;
+    for (int i = 0; i < 4; i++) borrow = _subborrow_u64(borrow, a.v[i], b.v[i], &r.v[i]);
+    return borrow;
+#else
     uint64_t borrow = 0;
     for (int i = 0; i < 4; i++) {
         const u128 x = (u128) a.v[i] - b.v[i] - borrow;
@@ -44,6 +87,7 @@ uint64_t sub_into(U256 & r, const U256 & a, const U256 & b) {
         borrow = (uint64_t) (x >> 64) & 1;
     }
     return borrow;
+#endif
 }
 
 U256 from_bytes(const uint8_t * p) {
@@ -91,24 +135,17 @@ public:
         for (int i = 0; i < 4; i++) {
             uint64_t c = 0;
             for (int j = 0; j < 4; j++) {
-                const u128 x = (u128) a.v[j] * b.v[i] + t[j] + c;
-                t[j] = (uint64_t) x;
-                c = (uint64_t) (x >> 64);
+                c = mul_add2(a.v[j], b.v[i], t[j], c, t[j]);
             }
-            u128 x = (u128) t[4] + c;
-            t[4] = (uint64_t) x;
-            t[5] = (uint64_t) (x >> 64);
+            t[5] = add2(t[4], c, t[4]);
             const uint64_t q = t[0] * inv_;
-            x = (u128) q * m_.v[0] + t[0];
-            c = (uint64_t) (x >> 64);
+            uint64_t dummy = 0;
+            c = mul_add2(q, m_.v[0], t[0], 0, dummy);
             for (int j = 1; j < 4; j++) {
-                x = (u128) q * m_.v[j] + t[j] + c;
-                t[j - 1] = (uint64_t) x;
-                c = (uint64_t) (x >> 64);
+                c = mul_add2(q, m_.v[j], t[j], c, t[j - 1]);
             }
-            x = (u128) t[4] + c;
-            t[3] = (uint64_t) x;
-            t[4] = t[5] + (uint64_t) (x >> 64);
+            const uint64_t carry = add2(t[4], c, t[3]);
+            t[4] = t[5] + carry;
         }
         U256 r{{t[0], t[1], t[2], t[3]}};
         if (t[4] || !less(r, m_)) sub_into(r, r, m_);

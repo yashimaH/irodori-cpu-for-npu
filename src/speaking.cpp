@@ -59,7 +59,7 @@ public:
         : synth_(synth), base_(base), voice_(voice), voice_none_(voice_none), send_(send) {}
 
     Spoken speak_text(const std::string & text, Split split) {
-        if (split == Split::Refused && request(text) != Outcome::TooLong) return spoken_;
+        if ((split == Split::Refused || voice_none_) && request(text) != Outcome::TooLong) return spoken_;
         std::vector<std::pair<std::string, double>> sentences;
         const std::vector<std::string> lines = paragraphs(text);
         for (const std::string & line : lines) {

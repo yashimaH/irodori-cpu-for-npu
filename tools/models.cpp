@@ -6,14 +6,21 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
 #include <stdexcept>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <system_error>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include "fast-decoder.h"
 #include "gguf-writer.h"
@@ -93,6 +100,20 @@ fs::path path_of(const Choice & c) {
 class FileLock {
 public:
     explicit FileLock(const fs::path & file) : path_(file.string() + ".lock") {
+#ifdef _WIN32
+        bool told = false;
+        for (;;) {
+            HANDLE h = CreateFileA(path_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                handle_ = h;
+                return;
+            }
+            if (GetLastError() != ERROR_SHARING_VIOLATION) throw std::runtime_error("cannot open " + path_);
+            if (!told) std::fprintf(stderr, "waiting for another process that fetches or removes %s\n", file.string().c_str());
+            told = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+#else
         bool told = false;
         for (;;) {
             const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -112,17 +133,26 @@ public:
             }
             ::close(fd);
         }
+#endif
     }
     ~FileLock() {
+#ifdef _WIN32
+        if (handle_) CloseHandle((HANDLE) handle_);
+#else
         ::unlink(path_.c_str());
         ::close(fd_);
+#endif
     }
     FileLock(const FileLock &) = delete;
     FileLock & operator=(const FileLock &) = delete;
 
 private:
     std::string path_;
+#ifdef _WIN32
+    void * handle_ = nullptr;
+#else
     int fd_ = -1;
+#endif
 };
 
 uint64_t size_or_zero(const fs::path & p) {
@@ -151,7 +181,10 @@ fs::path model_dir() {
         if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.string() + ", not an absolute path");
         return chosen;
     }
-    const fs::path home = environment("HOME");
+    fs::path home = environment("HOME");
+#ifdef _WIN32
+    if (home.empty()) home = environment("USERPROFILE");
+#endif
     if (home.empty()) throw std::runtime_error("HOME is not set, so there is no cache folder; set SPEECH_MODEL_DIR to a folder for the models");
 #if defined(__APPLE__)
     return home / "Library" / "Caches" / "speech.cpp" / "models";
@@ -170,7 +203,11 @@ fs::path fast_decoder_file(bool fetch) {
                          "07a777cadedefe89c69a542abf3299b9f90e98c0/weights.pth";
     // Local GGUF files can run without a cache directory, even with HOME unset.
     const auto chosen = environment("SPEECH_MODEL_DIR");
-    if (!fetch && (chosen.empty() ? environment("HOME").empty() : !chosen.is_absolute())) return {};
+    fs::path home = environment("HOME");
+#ifdef _WIN32
+    if (home.empty()) home = environment("USERPROFILE");
+#endif
+    if (!fetch && (chosen.empty() ? home.empty() : !chosen.is_absolute())) return {};
     const fs::path path = model_dir() / "Aratako--Semantic-DACVAE-Japanese-32dim-Fast-Decoder" / digest / "fast-24k.gguf";
     std::error_code error;
     if (fs::is_regular_file(path, error)) return path;
@@ -225,7 +262,7 @@ fs::path pull(const std::string & name) {
     if (size_or_zero(part) > file.size) fs::remove(part, e);
     const uint64_t offset = size_or_zero(part);
     std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
-                 path.parent_path().c_str());
+                 path.parent_path().string().c_str());
     if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
     if (offset < file.size) {
         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it

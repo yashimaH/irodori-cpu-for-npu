@@ -29,7 +29,7 @@ constexpr int pulses(int index) {
 // The decoder rounds the codebook cost up. Keep an upper bound throughout the three squarings:
 // e.g. for 11 bins and 9 pulses the table gives 178 eighths, where ceil(8*log2(V)) gives 177.
 int cost(uint32_t size) {
-    int log = 31 - __builtin_clz(size);
+    int log = 31 - clz32(size);
     const uint64_t unit = uint64_t{1} << log;
     uint64_t f = (size * uint64_t{32768} + unit - 1) / unit;
     for (int i = 0; i < 3; ++i) {
@@ -129,7 +129,7 @@ int log_cosine(int angle) {
     const int x = (angle * angle + 4096) >> 13;
     const int correction = product(x, -7651 + product(x, 8277 + product(x, -626)));
     const int cosine = 32768 - x + correction;
-    const int exponent = 32 - __builtin_clz(cosine);
+    const int exponent = 32 - clz32(uint32_t(cosine));
     const int mantissa = cosine << (15 - exponent);
     return 2048 * exponent + product(mantissa, 7932 + product(mantissa, -2597));
 }

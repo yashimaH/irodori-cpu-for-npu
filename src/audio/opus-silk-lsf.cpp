@@ -19,7 +19,7 @@ const std::array<Weights, 32> & weights() {
                 const int below = k ? envelopes[c][k - 1] : 0, above = k + 1 < order ? envelopes[c][k + 1] : 256;
                 const int here = envelopes[c][k];
                 const uint32_t square = uint32_t(1024 / (here - below) + 1024 / (above - here)) << 16;
-                const int i = 32 - __builtin_clz(square), f = (square >> (i - 8)) & 127;
+                const int i = 32 - clz32(square), f = (square >> (i - 8)) & 127;
                 const int y = (i & 1 ? 32768 : 46214) >> ((32 - i) >> 1);
                 w[c][k] = y + ((213 * f * y) >> 16);
             }
@@ -99,7 +99,7 @@ bool stable(const std::array<int64_t, order> & q17) {
         inverse = ((inverse * div) >> 32) << 2;
         if (inverse < 107374) return false;
         if (!k) break;
-        const int b1 = 32 - __builtin_clz(uint32_t(div)), b2 = b1 - 16;
+        const int b1 = 32 - clz32(uint32_t(div)), b2 = b1 - 16;
         const int64_t q = ((int64_t{1} << 29) - 1) / (div >> (b2 + 1));
         const int64_t error = (int64_t{1} << 29) - (((div << (15 - b2)) * q) >> 16);
         const int64_t g = (q << 16) + ((error * q) >> 13);
@@ -166,7 +166,7 @@ Lsf blended(const Lsf & before, const Lsf & now, int quarters) {
 }
 
 bool to_lsf(const double * filter, Lsf & lsf) {
-    constexpr int half = order / 2, grid = 128;
+    static constexpr int half = order / 2, grid = 128;
     static const auto cosines = [] {
         std::array<double, grid + 1> x;
         for (int i = 0; i <= grid; ++i) x[i] = std::cos(3.141592653589793 * i / grid);

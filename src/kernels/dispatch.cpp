@@ -12,19 +12,24 @@
 #include "cores.h"
 #include "kernels.h"
 #include "parallel.h"
+#ifdef IRODORI_NPU
+#include "kernels/npu_gemm.h"
+#endif
 
-#if defined(__x86_64__) && defined(__linux__)
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__linux__)
 #include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <cpuid.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#elif defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
 #endif
 
 namespace irodori {
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(_M_X64)
 #if defined(__linux__)
 const Kernels & amx_kernels();
 
@@ -117,10 +122,54 @@ Fit plain_fit(const Precisions &, std::string & note) {
     return Fit::Runs;
 }
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(_M_X64)
+namespace x86 {
+#if defined(_MSC_VER)
+struct CpuFeatures {
+    bool avx2 = false, fma = false, f16c = false, avxvnni = false;
+    bool avx512f = false, avx512bw = false, avx512vl = false, avx512vnni = false, avx512bf16 = false;
+    CpuFeatures() {
+        int info[4] = {};
+        __cpuid(info, 0);
+        int max_leaf = info[0];
+        if (max_leaf < 1) return;
+        __cpuid(info, 1);
+        const bool osxsave = (info[2] & (1 << 27)) != 0;
+        if (!osxsave) return;
+        const unsigned __int64 xcr0 = _xgetbv(0);
+        const bool ymm_ok = (xcr0 & 0x6) == 0x6;
+        const bool zmm_ok = (xcr0 & 0xe6) == 0xe6;
+        fma = ymm_ok && (info[2] & (1 << 12)) != 0;
+        f16c = ymm_ok && (info[2] & (1 << 29)) != 0;
+        if (max_leaf >= 7) {
+            int ext0[4] = {}, ext1[4] = {};
+            __cpuidex(ext0, 7, 0);
+            __cpuidex(ext1, 7, 1);
+            avx2 = ymm_ok && (ext0[1] & (1 << 5)) != 0;
+            avxvnni = ymm_ok && (ext1[0] & (1 << 4)) != 0;
+            avx512f = zmm_ok && (ext0[1] & (1 << 16)) != 0;
+            avx512bw = zmm_ok && (ext0[1] & (1 << 30)) != 0;
+            avx512vl = zmm_ok && (ext0[1] & (1 << 31)) != 0;
+            avx512vnni = zmm_ok && (ext0[2] & (1 << 11)) != 0;
+            avx512bf16 = zmm_ok && (ext1[0] & (1 << 5)) != 0;
+        }
+    }
+};
+const CpuFeatures & cpu() {
+    static const CpuFeatures f;
+    return f;
+}
+#define CPU_INIT() ((void) 0)
+#define CPU_HAS(feat) (x86::cpu().feat)
+#else
+#define CPU_INIT() __builtin_cpu_init()
+#define CPU_HAS(feat) __builtin_cpu_supports(#feat)
+#endif
+}  // namespace x86
+
 Fit avx512_skx_fit(const Precisions & p, std::string & note) {
-    __builtin_cpu_init();
-    if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("avx512bw") || !__builtin_cpu_supports("avx512vl")) {
+    CPU_INIT();
+    if (!CPU_HAS(avx512f) || !CPU_HAS(avx512bw) || !CPU_HAS(avx512vl)) {
         note = "the CPU lacks AVX-512F, BW or VL";
         return Fit::LacksSet;
     }
@@ -132,7 +181,7 @@ Fit avx512_skx_fit(const Precisions & p, std::string & note) {
 
 Fit avx512_vnni_fit(const Precisions & p, std::string & note) {
     if (avx512_skx_fit({}, note) != Fit::Runs) return Fit::LacksSet;
-    if (!__builtin_cpu_supports("avx512vnni")) {
+    if (!CPU_HAS(avx512vnni)) {
         note = "the CPU lacks AVX512_VNNI";
         return Fit::LacksSet;
     }
@@ -144,14 +193,14 @@ Fit avx512_vnni_fit(const Precisions & p, std::string & note) {
 Fit avx512_fit(const Precisions & p, std::string & note) {
     if (avx512_skx_fit({}, note) != Fit::Runs) return Fit::LacksSet;
     if (uses(p, Precision::BF16)) {
-        if (!__builtin_cpu_supports("avx512bf16")) {
+        if (!CPU_HAS(avx512bf16)) {
             note = "the CPU lacks AVX512_BF16";
             return Fit::LacksPart;
         }
         note += ", BF16";
     }
     if (uses(p, Precision::Int8)) {
-        if (!__builtin_cpu_supports("avx512vnni")) {
+        if (!CPU_HAS(avx512vnni)) {
             note = "the CPU lacks AVX512_VNNI";
             return Fit::LacksPart;
         }
@@ -190,12 +239,12 @@ Fit amx_fit(const Precisions & p, std::string & note) {
 #endif
 
 bool has_avx2() {
-    __builtin_cpu_init();
-    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
+    CPU_INIT();
+    return CPU_HAS(avx2) && CPU_HAS(fma) && CPU_HAS(f16c);
 }
 
 Fit avx_vnni_fit(const Precisions & p, std::string & note) {
-    if (!has_avx2() || !__builtin_cpu_supports("avxvnni")) {
+    if (!has_avx2() || !CPU_HAS(avxvnni)) {
         note = has_avx2() ? "the CPU lacks AVX-VNNI" : "the CPU lacks AVX2, FMA or F16C";
         return Fit::LacksSet;
     }
@@ -290,7 +339,10 @@ Fit neon_fit(const Precisions &, std::string & note) {
 
 const std::vector<KernelSet> & kernel_sets() {
     static const std::vector<KernelSet> sets = {
-#if defined(__x86_64__)
+#if defined(IRODORI_NPU)
+        {"npu", npu_fit, npu_kernels},
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
 #if defined(__linux__)
         {"amx", amx_fit, amx_kernels},
 #endif
