@@ -50,6 +50,7 @@ constexpr float kLoScale = 256.0f;
 constexpr uint32_t kMaxNbPerChunk = 8;  // 128 * (1024 * 8) == 2^20 (DMA y round stride limit)
 
 std::string g_xclbin_override;
+thread_local uint64_t g_completed_gemms = 0;
 std::atomic<uint64_t> g_next_weight_id{1};
 std::atomic<bool> g_engine_alive{false};
 
@@ -449,6 +450,7 @@ public:
                 const auto t2 = Clk::now();
 
                 y_.sync_from_device_bytes((size_t) parts * ye * sizeof(uint16_t));
+                ++g_completed_gemms;
                 unpack_y_rows(chunk, outs, m0, r_cnt, ye);
                 const auto t3 = Clk::now();
 
@@ -739,6 +741,7 @@ void npu_linear_group(const float * x, int64_t t, const LinearOut * outs, int n,
 }  // namespace
 
 void npu_set_xclbin(const std::string & path) { g_xclbin_override = path; }
+uint64_t npu_completed_gemms() { return g_completed_gemms; }
 
 Fit npu_fit(const Precisions & p, std::string & note) {
     if (env_truthy("IRODORI_NO_NPU")) {

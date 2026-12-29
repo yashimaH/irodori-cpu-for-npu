@@ -3,13 +3,14 @@
 // bit, since both add the same integer sums in the same order; float32, half and BF16 only to their summation order's
 // rounding, since the plain kernels sum in another order. The codec's residual units, which the fastest kernels fuse,
 // must give their parts' values to the bit in the same set (kernels-check-codec.cpp). Attention runs in float32 at every
-// precision.
+// precision. The NPU's BFP16 products are checked separately from its CPU fallbacks.
 //
 // usage: kernels-check
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <string>
 #include <utility>
@@ -184,6 +185,8 @@ int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
 #endif
     bool ok = true, compared = false;
+    const char * required = std::getenv("IRODORI_KERNELS");
+    bool missing_npu = required && std::string(required) == "npu";
     for (const KernelSet & set : kernel_sets()) {
         if (std::string(set.name) == "plain") continue;
         std::mt19937 g(7);
@@ -198,6 +201,12 @@ int main() {
             compared = true;
             Kernels fast = kernels_at(set.kernels(), p);
             const Kernels & plain = plain_kernels();
+#ifdef IRODORI_NPU
+            if (std::string(set.name) == "npu") {
+                missing_npu = false;
+                ok = check_npu(fast, plain, p) && ok;
+            }
+#endif
             if (p == Precision::F32) {
                 std::vector<float> ta(4097), tb(4097);
                 for (size_t i = 0; i < ta.size(); i++) ta[i] = tb[i] = -8.0f + 16.0f * (float) i / (float) (ta.size() - 1);
@@ -369,6 +378,10 @@ int main() {
         }
     }
     if (!compared) std::printf("this CPU runs no set but the plain one; nothing to compare\n");
+    if (missing_npu) {
+        std::printf("IRODORI_KERNELS=npu requested but no NPU test ran\n");
+        ok = false;
+    }
     std::printf(ok ? "ok\n" : "FAILED\n");
     return ok ? 0 : 1;
 }
