@@ -26,6 +26,29 @@ void Linears::add(const std::string & weight, const std::string & bias) {
 }
 
 void Linears::add(const Tensor & w, const Tensor * bias) {
+    if (pack(w, bias).values != w.data) m_.release(w);
+}
+
+void Linears::add_group(std::initializer_list<std::string> weights) {
+    if (!k_.prepare_group) {
+        for (const std::string & name : weights) add(name);
+        return;
+    }
+    std::vector<GroupWeight> group;
+    group.reserve(weights.size());
+    for (const std::string & name : weights) {
+        const Tensor & w = m_.tensor(name);
+        Packed & p = pack(w, nullptr);
+        group.push_back({{w.type, w.data, p.in, p.out, 1}, &p});
+    }
+    k_.prepare_group(group.data(), (int) group.size());
+    for (const std::string & name : weights) {
+        const Tensor & w = m_.tensor(name);
+        if (get(name).w.values != w.data) m_.release(w);
+    }
+}
+
+Packed & Linears::pack(const Tensor & w, const Tensor * bias) {
     if (w.ne.size() != 2) throw std::runtime_error(w.name + " is not [in, out]");
     Layer & l = packed_->layers[w.name];
     l.in = w.ne[0];
@@ -35,7 +58,7 @@ void Linears::add(const Tensor & w, const Tensor * bias) {
     const bool once = use_ == Use::Once;
     const Format format = once && w.type == DType::Q8_0 ? Format::Q8_0 : format_for(once ? Precision::F32 : k_.precision, w.type, w.name);
     k_.pack({w.type, w.data, l.in, l.out, 1}, format, l.w);
-    if (l.w.values != w.data) m_.release(w);
+    return l.w;
 }
 
 void Linears::add_norm(const std::string & name) {
@@ -84,14 +107,6 @@ void Linears::apply_group(const std::vector<float> & x, int64_t rows,
         work_ptr = work->data();
     }
     k_.linear_group(x.data(), rows, outs.data(), (int) outs.size(), mod, work_ptr);
-}
-
-void Linears::prepare_group(std::initializer_list<std::string> weights) const {
-    if (!k_.prepare_group || weights.size() == 0) return;
-    std::vector<const Packed *> ws;
-    ws.reserve(weights.size());
-    for (const std::string & name : weights) ws.push_back(&get(name).w);
-    k_.prepare_group(ws.data(), (int) ws.size());
 }
 
 }  // namespace irodori

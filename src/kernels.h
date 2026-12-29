@@ -69,6 +69,12 @@ struct Packed {
     std::shared_ptr<void> extra;  // optional backend-specific weight handle (e.g., NPU)
 };
 
+/** The source is available until prepare_group returns. The packed weights live with the model. */
+struct GroupWeight {
+    Source source;
+    Packed * packed;
+};
+
 /** The snake activation, x + sin^2(alpha x) inv_alpha, alpha and inv_alpha per channel. */
 struct Snake {
     const float * alpha;
@@ -198,7 +204,7 @@ struct Kernels {
                            int64_t head_dim, float scale, float * y) = nullptr;
 
     /** Optional pre-packing hook for stacked linear groups (e.g., NPU device BOs). */
-    void (*prepare_group)(const Packed * const * ws, int n) = nullptr;
+    void (*prepare_group)(const GroupWeight * weights, int n) = nullptr;
 
     /** Which of attention and attention_bf16 the DiT runs (kernels_at()). */
     Precision attention_precision = Precision::F32;

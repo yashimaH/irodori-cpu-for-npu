@@ -22,6 +22,8 @@ public:
     /** The layer whose weight, ne = [in, out], is the tensor `weight`, with the tensor `bias` or none. */
     void add(const std::string & weight, const std::string & bias = "");
     void add(const Tensor & weight, const Tensor * bias);
+    /** Load the weights used together in one product before releasing their source pages. */
+    void add_group(std::initializer_list<std::string> weights);
 
     /** Copies an F32 norm vector out of the file while packing adjacent layers so later requests never re-fault it. */
     void add_norm(const std::string & name);
@@ -38,9 +40,6 @@ public:
                      std::initializer_list<std::pair<std::string, std::vector<float> *>> targets,
                      const RmsModulate * mod = nullptr, std::vector<float> * work = nullptr) const;
 
-    /** Pre-packs a group of linear layers together for backends that benefit from stacked weight buffers (e.g. NPU). */
-    void prepare_group(std::initializer_list<std::string> weights) const;
-
     int64_t out(const std::string & weight) const { return get(weight).out; }
 
 private:
@@ -49,6 +48,7 @@ private:
         std::vector<float> bias;  // zeros when the layer has none
         int64_t in = 0, out = 0;
     };
+    Packed & pack(const Tensor & weight, const Tensor * bias);
     const Layer & get(const std::string & weight) const;
 
     // A copy shares the layers, which nothing changes once they are added: the syntheses that run beside each other

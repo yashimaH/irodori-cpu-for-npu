@@ -3,8 +3,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
+#include <array>  // Required by FastFlowLM's npu_utils.hpp.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -51,9 +50,6 @@ constexpr uint32_t kMaxNbPerChunk = 8;  // 128 * (1024 * 8) == 2^20 (DMA y round
 
 std::string g_xclbin_override;
 thread_local uint64_t g_completed_gemms = 0;
-std::atomic<uint64_t> g_next_weight_id{1};
-std::atomic<bool> g_engine_alive{false};
-
 bool env_truthy(const char * name) {
     const char * v = std::getenv(name);
     return v && v[0] && std::strcmp(v, "0") != 0;
@@ -188,15 +184,24 @@ std::string find_xclbin() {
     return "";
 }
 
-struct NpuWeightMeta {
-    uint64_t id = 0;
-    int in = 0;
-    int out = 0;
-    std::mutex bf16_mu;
-    std::vector<uint16_t> bf16;  // temporary row-major [out, in] BF16 staging until packed into NPU BO
-
-    ~NpuWeightMeta();
-};
+void weight_row(const Source & w, int r, uint16_t * dst) {
+    if (w.type == DType::F32) {
+        const float * src = static_cast<const float *>(w.data) + (size_t) r * (size_t) w.in;
+        for (int64_t c = 0; c < w.in; c++) dst[c] = f32_to_bf16_rne(src[c]);
+    } else if (w.type == DType::F16) {
+        const uint16_t * src = static_cast<const uint16_t *>(w.data) + (size_t) r * (size_t) w.in;
+        for (int64_t c = 0; c < w.in; c++) dst[c] = f32_to_bf16_rne(f16_to_f32(src[c]));
+    } else {
+        const int64_t nb = w.in / kQ8Block;
+        const Q8Block * src = static_cast<const Q8Block *>(w.data) + (size_t) r * (size_t) nb;
+        for (int64_t b = 0; b < nb; b++) {
+            const float d = f16_to_f32(src[b].d);
+            for (int j = 0; j < kQ8Block; j++) {
+                dst[b * kQ8Block + j] = f32_to_bf16_rne(d * (float) src[b].q[j]);
+            }
+        }
+    }
+}
 
 class ArrayLockGuard {
 public:
@@ -231,11 +236,7 @@ public:
         return eng;
     }
 
-    NpuEngine() { g_engine_alive.store(true, std::memory_order_release); }
-
     ~NpuEngine() {
-        g_engine_alive.store(false, std::memory_order_release);
-        groups_.clear();
         x_ = buffer<uint8_t>();
         y_ = buffer<uint16_t>();
         apps_.clear();
@@ -294,18 +295,6 @@ public:
 
     bool exact_a() const { return exact_a_; }
     bool exact_w() const { return exact_w_; }
-    int min_rows() const { return min_rows_; }
-
-    void erase_weight_id(uint64_t id) {
-        std::lock_guard<std::mutex> lock(cache_mu_);
-        for (auto it = groups_.begin(); it != groups_.end();) {
-            if (std::find(it->first.begin(), it->first.end(), id) != it->first.end()) {
-                it = groups_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
 
     struct SubOut {
         int out_idx = 0;
@@ -325,45 +314,31 @@ public:
     };
 
     struct GroupEntry {
-        int K = 0;
+        // Packed objects in Linears have stable addresses. A subset or a different order must use the CPU.
+        std::vector<const Packed *> weights;
         std::vector<GroupChunk> chunks;
     };
 
-    std::shared_ptr<GroupEntry> get_or_build_group(const Packed * const * ws, int n, bool release_staging) {
+    void prepare_group(const GroupWeight * weights, int n) {
+        if (n <= 0) return;
         std::string err;
-        if (!ensure_ready(err)) return nullptr;
+        if (!ensure_ready(err)) throw std::runtime_error(err);
 
-        std::vector<uint64_t> key;
-        key.reserve((size_t) n);
-        std::vector<std::shared_ptr<NpuWeightMeta>> metas;
-        metas.reserve((size_t) n);
-        const int K = (int) ws[0]->in;
-        for (int i = 0; i < n; i++) {
-            if (!ws[i] || ws[i]->k != 1 || (int) ws[i]->in != K) return nullptr;
-            auto meta = std::static_pointer_cast<NpuWeightMeta>(ws[i]->extra);
-            if (!meta) return nullptr;
-            key.push_back(meta->id);
-            metas.push_back(std::move(meta));
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(cache_mu_);
-            const auto it = groups_.find(key);
-            if (it != groups_.end()) return it->second;
-        }
-
-        // Build outside cache_mu_, locking each meta's staging buffer.
-        for (const auto & meta : metas) {
-            std::lock_guard<std::mutex> ml(meta->bf16_mu);
-            if (meta->bf16.empty()) return nullptr;  // Staging already freed for a different grouping.
-        }
-
-        auto entry = std::make_shared<GroupEntry>();
-        entry->K = K;
-        const int k_pad = pad_k(K);
         const int w_mult = exact_w_ ? 2 : 1;
         const int max_n_per_chunk = (int) (kMaxNbPerChunk * seqg::BLOCK_COLS) / w_mult;
-
+        auto entry = std::make_shared<GroupEntry>();
+        for (int i = 0; i < n; i++) {
+            const Source & w = weights[i].source;
+            if (w.k != 1 || w.in != weights[0].source.in || w.in < 1024 || w.in > 128 * seqg::MAX_QUEUE_REPEAT ||
+                w.out < 1024 || w.out > max_n_per_chunk || w.out % 16 || (w.type == DType::Q8_0 && w.in % kQ8Block)) {
+                std::fprintf(stderr, "npu: unsupported linear group shape %lld x %lld, using CPU\n",
+                             (long long) w.in, (long long) w.out);
+                return;
+            }
+            entry->weights.push_back(weights[i].packed);
+        }
+        const int K = (int) weights[0].source.in;
+        const int k_pad = pad_k(K);
         int i = 0;
         while (i < n) {
             GroupChunk chunk;
@@ -373,49 +348,34 @@ public:
             chunk.split_w = exact_w_;
             int col_off = 0;
             while (i < n) {
-                const int d = metas[(size_t) i]->out;
+                const int d = (int) weights[i].source.out;
                 if (col_off > 0 && col_off + d > max_n_per_chunk) break;
-                if (d > max_n_per_chunk) return nullptr;  // Single weight wider than max chunk.
                 chunk.subs.push_back({i, col_off, d});
                 col_off += d;
                 i++;
             }
             chunk.N = col_off;
             chunk.n_pad = ((w_mult * chunk.N + 1023) / 1024) * 1024;
-            pack_chunk_weights(chunk, metas);
+            pack_chunk_weights(chunk, weights);
             entry->chunks.push_back(std::move(chunk));
         }
 
-        {
-            std::lock_guard<std::mutex> lock(cache_mu_);
-            auto [it, inserted] = groups_.emplace(std::move(key), entry);
-            entry = it->second;
-        }
-
-        if (release_staging) {
-            for (const auto & meta : metas) {
-                std::lock_guard<std::mutex> ml(meta->bf16_mu);
-                std::vector<uint16_t>().swap(meta->bf16);
-            }
-        }
-        return entry;
+        for (int j = 0; j < n; j++) weights[j].packed->extra = entry;
     }
 
     bool run_group(const float * x, int64_t rows, const LinearOut * outs, int n, const RmsModulate * mod) {
         if (rows < min_rows_ || n <= 0) return false;
-        std::vector<const Packed *> ws((size_t) n);
+        auto * entry = static_cast<GroupEntry *>(outs[0].w->extra.get());
+        if (!entry || (int) entry->weights.size() != n) return false;
         for (int i = 0; i < n; i++) {
-            if (!outs[i].w || !outs[i].w->extra) return false;
-            ws[(size_t) i] = outs[i].w;
+            if (outs[i].w != entry->weights[i] || outs[i].w->extra.get() != entry) return false;
         }
-        auto entry = get_or_build_group(ws.data(), n, /*release_staging=*/false);
-        if (!entry) return false;
 
         std::lock_guard<std::mutex> lock(exec_mu_);
         const int M = (int) rows;
-        const int K = entry->K;
 
         for (GroupChunk & chunk : entry->chunks) {
+            const int K = chunk.K;
             const uint32_t KC = (uint32_t) (chunk.k_pad / 128);
             const uint32_t NB = (uint32_t) (chunk.n_pad / 1024);
             const bool stream = KC > seqg::KC_SINGLE;
@@ -482,7 +442,7 @@ private:
         if (y_.size() < y_elems) y_ = io_app_->create_bo_buffer<uint16_t>(y_elems);
     }
 
-    void pack_chunk_weights(GroupChunk & chunk, const std::vector<std::shared_ptr<NpuWeightMeta>> & metas) {
+    void pack_chunk_weights(GroupChunk & chunk, const GroupWeight * weights) {
         const int K = chunk.K;
         const int N = chunk.N;
         const int n_pad = chunk.n_pad;
@@ -492,18 +452,6 @@ private:
         const bool split_w = chunk.split_w;
         const int total_n = split_w ? 2 * N : N;
 
-        // Build row lookup table mapping packed row [0..N) -> (meta_ptr, local_row).
-        struct RowRef {
-            const uint16_t * row = nullptr;
-        };
-        std::vector<RowRef> rows((size_t) N);
-        for (const SubOut & sub : chunk.subs) {
-            const auto & meta = metas[(size_t) sub.out_idx];
-            for (int r = 0; r < sub.out_dim; r++) {
-                rows[(size_t) (sub.col_off + r)].row = meta->bf16.data() + (size_t) r * (size_t) K;
-            }
-        }
-
         {
             std::lock_guard<std::mutex> lock(exec_mu_);
             chunk.w = io_app_->create_bo_buffer<uint8_t>(seqg::w_bytes((uint32_t) n_pad, (uint32_t) k_pad));
@@ -511,7 +459,7 @@ private:
         uint8_t * dst = chunk.w.data();
         std::memset(dst, 0, chunk.w.size());
 
-        parallel_for((int64_t) n_pad, [&](int64_t n64) {
+        parallel_for((int64_t) total_n, [&](int64_t n64) {
             const int n = (int) n64;
             const int nb = n / 1024;
             const int col = (n / 128) % 8;
@@ -519,18 +467,22 @@ private:
             const int jp = (n / 16) % 4;
             const int j = (n / 8) % 2;
             const int c8 = n % 8;
-            const bool is_lo = split_w && n >= N && n < total_n;
-            const bool valid = n < total_n;
-            const uint16_t * src_row = valid ? rows[(size_t) (is_lo ? (n - N) : n)].row : nullptr;
+            const bool is_lo = n >= N;
+            const int row = is_lo ? n - N : n;
+            thread_local std::vector<uint16_t> src_row;
+            src_row.resize((size_t) k_pad);
+            for (const SubOut & sub : chunk.subs) {
+                if (row < sub.col_off + sub.out_dim) {
+                    weight_row(weights[sub.out_idx].source, row - sub.col_off, src_row.data());
+                    break;
+                }
+            }
+            std::fill(src_row.begin() + K, src_row.end(), 0);
 
             for (int kc = 0; kc < KC; kc++) {
                 uint8_t * ch = dst + ((((size_t) nb * 8 + (size_t) col) * (size_t) KC + (size_t) kc) * 2 + (size_t) h) * half_bytes;
                 for (int kt = 0; kt < 16; kt++) {
-                    uint16_t v[8] = {};
-                    if (src_row) {
-                        const int k0 = kc * 128 + kt * 8;
-                        for (int ii = 0; ii < 8 && k0 + ii < K; ii++) v[ii] = src_row[k0 + ii];
-                    }
+                    const uint16_t * v = src_row.data() + kc * 128 + kt * 8;
                     uint8_t * block_dst = ch + ((size_t) (jp * 16 + kt) * 2 + (size_t) j) * 72 + (size_t) c8 * 9;
                     if (!is_lo) {
                         seqg::encode_block(block_dst, v);
@@ -668,8 +620,6 @@ private:
     buffer<uint8_t> x_;
     buffer<uint16_t> y_;
 
-    std::mutex cache_mu_;
-    std::map<std::vector<uint64_t>, std::shared_ptr<GroupEntry>> groups_;
     std::mutex exec_mu_;
 
 #ifdef _WIN32
@@ -677,50 +627,13 @@ private:
 #endif
 };
 
-NpuWeightMeta::~NpuWeightMeta() {
-    if (g_engine_alive.load(std::memory_order_acquire) && id != 0) {
-        NpuEngine::instance().erase_weight_id(id);
-    }
-}
-
 void npu_pack(const Source & w, Format format, Packed & p) {
-    avx512_kernels().pack(w, format, p);
     p.extra.reset();
-    // Only DiT GEMMs qualify: k==1, in>=1024, out>=1024, out%16==0.
-    // Use::Once layers (ModernBERT, Duration, Speaker, FastDecoder) and codec convs stay purely CPU.
-    if (w.k != 1 || w.in < 1024 || w.out < 1024 || (w.out % 16) != 0) return;
-
-    auto meta = std::make_shared<NpuWeightMeta>();
-    meta->id = g_next_weight_id.fetch_add(1, std::memory_order_relaxed);
-    meta->in = (int) w.in;
-    meta->out = (int) w.out;
-    meta->bf16.resize((size_t) w.out * (size_t) w.in);
-
-    parallel_for(w.out, [&](int64_t r) {
-        uint16_t * dst = meta->bf16.data() + (size_t) r * (size_t) w.in;
-        if (w.type == DType::F32) {
-            const float * src = static_cast<const float *>(w.data) + (size_t) r * (size_t) w.in;
-            for (int64_t c = 0; c < w.in; c++) dst[c] = f32_to_bf16_rne(src[c]);
-        } else if (w.type == DType::F16) {
-            const uint16_t * src = static_cast<const uint16_t *>(w.data) + (size_t) r * (size_t) w.in;
-            for (int64_t c = 0; c < w.in; c++) dst[c] = f32_to_bf16_rne(f16_to_f32(src[c]));
-        } else {
-            const int64_t nb = w.in / kQ8Block;
-            const Q8Block * src = static_cast<const Q8Block *>(w.data) + (size_t) r * (size_t) nb;
-            for (int64_t b = 0; b < nb; b++) {
-                const float d = f16_to_f32(src[b].d);
-                for (int j = 0; j < kQ8Block; j++) {
-                    dst[b * kQ8Block + j] = f32_to_bf16_rne(d * (float) src[b].q[j]);
-                }
-            }
-        }
-    });
-    p.extra = std::move(meta);
+    avx512_kernels().pack(w, format, p);
 }
 
-void npu_prepare_group(const Packed * const * ws, int n) {
-    if (n <= 0) return;
-    NpuEngine::instance().get_or_build_group(ws, n, /*release_staging=*/true);
+void npu_prepare_group(const GroupWeight * weights, int n) {
+    NpuEngine::instance().prepare_group(weights, n);
 }
 
 void npu_conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {

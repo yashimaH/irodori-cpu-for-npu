@@ -1,6 +1,7 @@
 #include "kernels-check.h"
 
 #include <cstdio>
+#include <utility>
 
 #include "kernels/npu_gemm.h"
 
@@ -25,7 +26,7 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
 
         Weight source[2];
         Packed packed[2], ref[2];
-        const Packed * group[2] = {&packed[0], &packed[1]};
+        GroupWeight group[2];
         std::vector<float> bias[2], y[2];
         LinearOut outputs[2];
         for (int i = 0; i < s.count; i++) {
@@ -35,7 +36,8 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
             bias[i].resize(out);
             for (float & v : bias[i]) v = 0.1f * unit(g);
             y[i].resize(s.rows * out);
-            outputs[i] = {group[i], bias[i].data(), y[i].data()};
+            group[i] = {source[i].source, &packed[i]};
+            outputs[i] = {&packed[i], bias[i].data(), y[i].data()};
         }
         fast.prepare_group(group, s.count);
         const uint64_t before = npu_completed_gemms();
@@ -52,6 +54,20 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
                         type_name(type), s.rows, s.in, out, i + 1, s.count, (unsigned long long) calls,
                         pass ? "ok" : "FAILED", snr_text(db).c_str());
             ok = ok && pass;
+        }
+        if (s.count == 2) {
+            // Reversing the group must use the original CPU weights, not the stacked buffer in the wrong order.
+            std::swap(outputs[0], outputs[1]);
+            const uint64_t done = npu_completed_gemms();
+            fast.linear_group(x.data(), s.rows, outputs, s.count, nullptr, nullptr);
+            for (int i = 0; i < s.count; i++) {
+                std::vector<float> separate(y[i].size());
+                fast.conv1d(x.data(), s.rows, packed[i], bias[i].data(), 1, separate.data());
+                if (npu_completed_gemms() != done || y[i] != separate) {
+                    std::printf("FAILED: reordered NPU group differs from separate CPU calls\n");
+                    ok = false;
+                }
+            }
         }
     }
     return ok;

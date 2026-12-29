@@ -92,14 +92,13 @@ Dit::Dit(const Gguf & model, const Kernels & kernels) : m_(model), k_(kernels), 
     }
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
-        for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_o", "attn_gate", "attn_k_text", "attn_v_text", "attn_k_speaker",
-                               "attn_v_speaker", "ffn_gate", "ffn_up", "ffn_down"}) {
+        linears_.add_group({b + "attn_q", b + "attn_k", b + "attn_v", b + "attn_gate"});
+        linears_.add_group({b + "attn_o"});
+        linears_.add_group({b + "ffn_gate", b + "ffn_up"});
+        linears_.add_group({b + "ffn_down"});
+        for (const char * w : {"attn_k_text", "attn_v_text", "attn_k_speaker", "attn_v_speaker"}) {
             linears_.add(b + w);
         }
-        linears_.prepare_group({b + "attn_q", b + "attn_k", b + "attn_v", b + "attn_gate"});
-        linears_.prepare_group({b + "attn_o"});
-        linears_.prepare_group({b + "ffn_gate", b + "ffn_up"});
-        linears_.prepare_group({b + "ffn_down"});
         for (const char * w : {"attn_k_caption", "attn_v_caption", "attn_k_style", "attn_v_style"}) {
             if (m_.has_tensor(b + w)) linears_.add(b + w);
         }
