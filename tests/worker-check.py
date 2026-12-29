@@ -55,7 +55,7 @@ def chunks(binary, model):
         flags.extend(["--steps", "1"])
     pcm = tone()
     half = len(pcm) // 4 * 2
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="音声 テスト ") as tmp:
         root = Path(tmp)
         write_wave(root / "preceding.wav", pcm)
         say = [binary, "say", model, *flags, "--text", TEXT, "--seed", str(SEED)]
@@ -110,7 +110,7 @@ def chunks(binary, model):
         stdin = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
 
         def answer(*extra):
-            result = subprocess.run([binary, "worker", model, *flags, *extra], input=stdin, capture_output=True, text=True, check=True)
+            result = subprocess.run([binary, "worker", model, *flags, *extra], input=stdin, capture_output=True, encoding="utf-8", check=True)
             answers = [json.loads(line) for line in result.stdout.splitlines()]
             ready = answers.pop(0)
             assert ready["type"] == "ready"
@@ -210,7 +210,7 @@ def decoders(binary, model):
 
     def answer(requests, *flags):
         lines = "".join(json.dumps({"type": "synthesize", "text": TEXT, "voice": "none", "seed": SEED, **r}) + "\n" for r in requests)
-        result = subprocess.run([binary, "worker", model, *FLAGS, *flags], input=lines, capture_output=True, text=True, check=True)
+        result = subprocess.run([binary, "worker", model, *FLAGS, *flags], input=lines, capture_output=True, encoding="utf-8", check=True)
         audio, errors = {}, {}
         for a in map(json.loads, result.stdout.splitlines()):
             if a["type"] == "chunk":

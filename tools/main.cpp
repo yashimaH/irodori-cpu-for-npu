@@ -67,7 +67,7 @@ int main(int argc, char ** argv) {
         }
         if (command == "pull") {
             if (argc < 3) throw std::runtime_error("usage: irodori-cpu pull NAME[:TYPE]...");
-            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).string().c_str());
+            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).u8string().c_str());
             return 0;
         }
         if (command == "voice") return irodori::voice(argc, argv);

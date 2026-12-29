@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "path-env.h"
 #include "process.h"
 #include "release-keys.h"
 #include "release.h"
@@ -51,8 +52,13 @@ std::vector<int> numbers(const std::string & version) {
 std::string latest() {
     if (!on_path("curl")) throw std::runtime_error("curl is needed to find the latest release");
     const std::string url = std::string("https://github.com/") + kRepository + "/releases/latest";
+#ifdef _WIN32
+    const char * null_file = "NUL";
+#else
+    const char * null_file = "/dev/null";
+#endif
     const Finished f =
-        run({"curl", "-fsLI", "--proto", "=https", "--proto-redir", "=https", "-o", "/dev/null", "-w", "%{url_effective}", url}, true, true);
+        run({"curl", "-fsLI", "--proto", "=https", "--proto-redir", "=https", "-o", null_file, "-w", "%{url_effective}", url}, true, true);
     const size_t tag = f.out.rfind("/v");
     const std::string version = tag == std::string::npos ? std::string() : trimmed(f.out.substr(tag + 2));
     if (f.code != 0 || !is_version(version)) throw std::runtime_error("cannot read the latest release from " + url);
@@ -87,14 +93,11 @@ fs::path executable(std::error_code & e) {
 
 // The installer's folder of this binary, ~/.local/share/irodori-cpu/<version>/, or empty when it was put elsewhere.
 fs::path installed_root() {
-    const char * home = std::getenv("HOME");
-#ifdef _WIN32
-    if (!home) home = std::getenv("USERPROFILE");
-#endif
+    const auto home = home_dir();
     std::error_code e;
     const fs::path self = executable(e);
-    if (!home || e) return {};
-    const fs::path root = fs::weakly_canonical(fs::path(home) / ".local" / "share" / "irodori-cpu", e);
+    if (home.empty() || e) return {};
+    const fs::path root = fs::weakly_canonical(home / ".local" / "share" / "irodori-cpu", e);
     return self.parent_path().parent_path() == root ? root : fs::path();
 }
 
@@ -130,13 +133,9 @@ int update(int argc, char ** argv) {
     std::fprintf(stderr, "irodori-cpu %s is out (this is %s); installing it\n", newest.c_str(), current.c_str());
     const ReleaseSource source{std::string("https://github.com/") + kRepository + "/releases/download", "=https", parse_signing_keys(kReleaseKeys)};
     const fs::path root = installed_root();
-    const char * home = std::getenv("HOME");
-#ifdef _WIN32
-    if (!home) home = std::getenv("USERPROFILE");
-#endif
-    const fs::path bin = fs::path(home ? home : "") / ".local" / "bin";
+    const fs::path bin = home_dir() / ".local" / "bin";
     const std::string signer = install_release(source, newest, root, bin);
-    std::fprintf(stderr, "Installed irodori-cpu %s, signed with the key %s, in %s.\n", newest.c_str(), signer.c_str(), root.string().c_str());
+    std::fprintf(stderr, "Installed irodori-cpu %s, signed with the key %s, in %s.\n", newest.c_str(), signer.c_str(), root.u8string().c_str());
     return 0;
 }
 

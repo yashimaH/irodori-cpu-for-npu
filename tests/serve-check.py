@@ -48,7 +48,7 @@ WAVE = base64.b64encode(tone_wave()).decode()
 
 @contextlib.contextmanager
 def server(command, env):
-    with subprocess.Popen(command, stderr=subprocess.PIPE, env=env, text=True) as proc:
+    with subprocess.Popen(command, stderr=subprocess.PIPE, env=env, encoding="utf-8") as proc:
         try:
             for line in proc.stderr:
                 match = re.search(r"127\.0\.0\.1:(\d+)", line)
@@ -413,7 +413,7 @@ def pdd_models(binary, models, env):
 def main():
     binary = sys.argv[1]
     mf, rf, *pdd = sys.argv[2:] or (MF, RF)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="音声 テスト ") as tmp:
         root = Path(tmp)
         key, ref, voice = root / "key", root / "ref.wav", root / "test.voice.gguf"
         preceding, continued = root / "preceding.wav", root / "continued.wav"

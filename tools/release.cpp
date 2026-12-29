@@ -79,7 +79,7 @@ std::string file_sha256(const fs::path & path) {
 }
 
 void fetch(const ReleaseSource & source, const std::string & url, const fs::path & to, const std::string & failure = "") {
-    const Finished f = run({"curl", "-fsSL", "--proto", source.protocols, "--proto-redir", source.protocols, "-o", to.string(), url}, false);
+    const Finished f = run({"curl", "-fsSL", "--proto", source.protocols, "--proto-redir", source.protocols, "-o", to.u8string(), url}, false);
     if (f.code != 0) refuse(failure.empty() ? "cannot download " + url : failure);
 }
 
@@ -164,13 +164,13 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
 
     const fs::path unpacked = work.path() / "unpacked";
     fs::create_directory(unpacked);
-    if (run({"tar", "-xzf", archive.string(), "-C", unpacked.string(), "--no-same-owner"}, false).code != 0) {
+    if (run({"tar", "-xzf", archive.u8string(), "-C", unpacked.u8string(), "--no-same-owner"}, false).code != 0) {
         refuse("cannot unpack " + name + ".tar.gz");
     }
     const fs::path folder = unpacked / name;
     const fs::path binary = folder / "irodori-cpu";
     if (!fs::is_regular_file(binary)) refuse(name + ".tar.gz has no " + name + "/irodori-cpu");
-    const Finished started = run({binary.string(), "--version"}, true, true);
+    const Finished started = run({binary.u8string(), "--version"}, true, true);
     if (started.code != 0 || trimmed(started.out) != "irodori-cpu " + version) {
         refuse("the unpacked irodori-cpu says \"" + trimmed(started.out) + "\", not irodori-cpu " + version);
     }

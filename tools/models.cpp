@@ -24,6 +24,7 @@
 
 #include "fast-decoder.h"
 #include "gguf-writer.h"
+#include "path-env.h"
 #include "process.h"
 #include "sha256.h"
 #include "synthesizer.h"
@@ -63,11 +64,6 @@ std::string info_name(const Gguf & model, const Synthesizer & synth) {
 
 namespace {
 
-fs::path environment(const char * name) {
-    const char * value = std::getenv(name);
-    return value ? fs::path(value) : fs::path();
-}
-
 struct Choice {
     const CatalogModel * model;
     const CatalogFile * file;
@@ -99,17 +95,18 @@ fs::path path_of(const Choice & c) {
 // holder, and taken again when another process removed the one it waited on.
 class FileLock {
 public:
-    explicit FileLock(const fs::path & file) : path_(file.string() + ".lock") {
+    explicit FileLock(const fs::path & file) : path_(file) {
+        path_ += ".lock";
 #ifdef _WIN32
         bool told = false;
         for (;;) {
-            HANDLE h = CreateFileA(path_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+            HANDLE h = CreateFileW(path_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
             if (h != INVALID_HANDLE_VALUE) {
                 handle_ = h;
                 return;
             }
-            if (GetLastError() != ERROR_SHARING_VIOLATION) throw std::runtime_error("cannot open " + path_);
-            if (!told) std::fprintf(stderr, "waiting for another process that fetches or removes %s\n", file.string().c_str());
+            if (GetLastError() != ERROR_SHARING_VIOLATION) throw std::runtime_error("cannot open " + path_.u8string());
+            if (!told) std::fprintf(stderr, "waiting for another process that fetches or removes %s\n", file.u8string().c_str());
             told = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -117,13 +114,13 @@ public:
         bool told = false;
         for (;;) {
             const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-            if (fd < 0) throw std::runtime_error("cannot open " + path_ + ": " + std::generic_category().message(errno));
+            if (fd < 0) throw std::runtime_error("cannot open " + path_.string() + ": " + std::generic_category().message(errno));
             if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
                 if (!told) std::fprintf(stderr, "waiting for another process that fetches or removes %s\n", file.c_str());
                 told = true;
                 if (flock(fd, LOCK_EX) != 0) {
                     ::close(fd);
-                    throw std::runtime_error("cannot lock " + path_);
+                    throw std::runtime_error("cannot lock " + path_.string());
                 }
             }
             struct stat held, named;
@@ -147,7 +144,7 @@ public:
     FileLock & operator=(const FileLock &) = delete;
 
 private:
-    std::string path_;
+    fs::path path_;
 #ifdef _WIN32
     void * handle_ = nullptr;
 #else
@@ -176,21 +173,18 @@ std::string sha256_of(const fs::path & p) {
 }  // namespace
 
 fs::path model_dir() {
-    const fs::path chosen = environment("SPEECH_MODEL_DIR");
+    const fs::path chosen = path_from_env("SPEECH_MODEL_DIR");
     if (!chosen.empty()) {
-        if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.string() + ", not an absolute path");
+        if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.u8string() + ", not an absolute path");
         return chosen;
     }
-    fs::path home = environment("HOME");
-#ifdef _WIN32
-    if (home.empty()) home = environment("USERPROFILE");
-#endif
+    const auto home = home_dir();
     if (home.empty()) throw std::runtime_error("HOME is not set, so there is no cache folder; set SPEECH_MODEL_DIR to a folder for the models");
 #if defined(__APPLE__)
     return home / "Library" / "Caches" / "speech.cpp" / "models";
 #else
     // The XDG Base Directory specification ignores a value that is not an absolute path.
-    const fs::path xdg = environment("XDG_CACHE_HOME");
+    const fs::path xdg = path_from_env("XDG_CACHE_HOME");
     return (xdg.is_absolute() ? xdg : home / ".cache") / "speech.cpp" / "models";
 #endif
 }
@@ -202,12 +196,8 @@ fs::path fast_decoder_file(bool fetch) {
     constexpr auto url = "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder/resolve/"
                          "07a777cadedefe89c69a542abf3299b9f90e98c0/weights.pth";
     // Local GGUF files can run without a cache directory, even with HOME unset.
-    const auto chosen = environment("SPEECH_MODEL_DIR");
-    fs::path home = environment("HOME");
-#ifdef _WIN32
-    if (home.empty()) home = environment("USERPROFILE");
-#endif
-    if (!fetch && (chosen.empty() ? home.empty() : !chosen.is_absolute())) return {};
+    const auto chosen = path_from_env("SPEECH_MODEL_DIR");
+    if (!fetch && (chosen.empty() ? home_dir().empty() : !chosen.is_absolute())) return {};
     const fs::path path = model_dir() / "Aratako--Semantic-DACVAE-Japanese-32dim-Fast-Decoder" / digest / "fast-24k.gguf";
     std::error_code error;
     if (fs::is_regular_file(path, error)) return path;
@@ -215,10 +205,11 @@ fs::path fast_decoder_file(bool fetch) {
     fs::create_directories(path.parent_path());
     const FileLock lock(path);
     if (fs::is_regular_file(path)) return path;
-    const auto part = path.string() + ".part";
+    auto part = path;
+    part += ".part";
     std::fprintf(stderr, "fetching fast-24k (37 MB) from %s\n", url);
     const auto fetched = run({"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024",
-                              "--speed-time", "60", "--range", "109460032-146439495", "--output", part, url}, false);
+                              "--speed-time", "60", "--range", "109460032-146439495", "--output", part.u8string(), url}, false);
     if (fetched.code || size_or_zero(part) != 36979464 || sha256_of(part) != digest) {
         fs::remove(part);
         throw std::runtime_error("could not fetch and verify fast-24k; check curl and HTTP range support");
@@ -235,7 +226,7 @@ fs::path fast_decoder_file(bool fetch) {
         in.seekg(128, std::ios::cur);
     }
     in.close();
-    writer.write(part);
+    writer.write(part.u8string());
     if (sha256_of(part) != "028131a0b7e32c63454a33122a89f585383e84fc6d8dac38aaa89472448ee257") {
         fs::remove(part);
         throw std::runtime_error("fast-24k conversion failed the GGUF SHA-256 check");
@@ -251,25 +242,26 @@ fs::path pull(const std::string & name) {
     std::error_code e;
     if (fs::is_regular_file(path, e)) return path;
     fs::create_directories(path.parent_path(), e);
-    if (e) throw std::runtime_error("cannot make the folder " + path.parent_path().string() + ": " + e.message());
+    if (e) throw std::runtime_error("cannot make the folder " + path.parent_path().u8string() + ": " + e.message());
     const FileLock lock(path);
     // A file is renamed into place only once it is whole and checked.
     if (fs::is_regular_file(path, e)) return path;
 
     const CatalogFile & file = *c.file;
-    const fs::path part = path.string() + ".part";
+    auto part = path;
+    part += ".part";
     const std::string url = "https://huggingface.co/" + c.model->repository + "/resolve/" + c.model->revision + "/" + file.file;
     if (size_or_zero(part) > file.size) fs::remove(part, e);
     const uint64_t offset = size_or_zero(part);
     std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
-                 path.parent_path().string().c_str());
+                 path.parent_path().u8string().c_str());
     if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
     if (offset < file.size) {
         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it
         // appends to the partial file from where it stops.
         if (!on_path("curl")) throw std::runtime_error("irodori-cpu fetches models with curl, which is not on PATH; install curl, or give a model file's path");
         std::vector<std::string> args = {"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024", "--speed-time", "60",
-                                         "--continue-at", std::to_string(offset), "--output", part.string(), url};
+                                         "--continue-at", std::to_string(offset), "--output", part.u8string(), url};
         const auto started = std::chrono::steady_clock::now();
         Finished f;
         std::thread curl([&] { f = run(args, false); });
@@ -301,7 +293,7 @@ fs::path pull(const std::string & name) {
         throw std::runtime_error("the SHA-256 of the fetched " + file.file + " is " + sha256 + ", not " + file.sha256 + "; it was removed");
     }
     fs::rename(part, path, e);
-    if (e) throw std::runtime_error("cannot rename " + part.string() + ": " + e.message());
+    if (e) throw std::runtime_error("cannot rename " + part.u8string() + ": " + e.message());
     std::fprintf(stderr, "fetched %s and checked its SHA-256\n", name.c_str());
     return path;
 }
@@ -310,7 +302,7 @@ std::string model_file(const std::string & argument) {
     if (argument.size() > 5 && argument.compare(argument.size() - 5, 5, ".gguf") == 0) return argument;
     const fs::path path = path_of(choose(argument));
     std::error_code e;
-    return (fs::is_regular_file(path, e) ? path : pull(argument)).string();
+    return (fs::is_regular_file(path, e) ? path : pull(argument)).u8string();
 }
 
 }  // namespace irodori

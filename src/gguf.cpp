@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #ifdef _WIN32
+#include <filesystem>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -165,12 +166,7 @@ const Q8Block * Tensor::q8_0() const {
 
 Gguf::Gguf(const std::string & path) : path_(path) {
 #ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring wpath;
-    if (wlen > 0) {
-        wpath.resize((size_t) wlen - 1);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    }
+    const auto wpath = std::filesystem::u8path(path);
     HANDLE fh = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (fh == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path);
     LARGE_INTEGER fsz{};

@@ -31,6 +31,7 @@
 #include "json.h"
 #include "options.h"
 #include "parallel.h"
+#include "path-env.h"
 #include "synthesizer.h"
 #include "wav.h"
 #include "worker.h"
@@ -282,18 +283,18 @@ int serve(int argc, char ** argv) {
         }
         {
             namespace fs = std::filesystem;
-            if (const char * env_fast = std::getenv("IRODORI_FAST_DECODER"); env_fast && *env_fast && fs::is_regular_file(env_fast)) {
-                o.fast_path = env_fast;
+            if (const auto env_fast = path_from_env("IRODORI_FAST_DECODER"); !env_fast.empty() && fs::is_regular_file(env_fast)) {
+                o.fast_path = env_fast.u8string();
             } else if (o.model.size() > 5 && o.model.compare(o.model.size() - 5, 5, ".gguf") == 0) {
-                const fs::path sibling = fs::path(o.model).parent_path() / "fast-24k.gguf";
-                if (fs::is_regular_file(sibling)) o.fast_path = sibling.string();
+                const fs::path sibling = fs::u8path(o.model).parent_path() / "fast-24k.gguf";
+                if (fs::is_regular_file(sibling)) o.fast_path = sibling.u8string();
             }
         }
         if (o.fast_path.empty()) {
             const bool fast = std::any_of(o.flags.begin(), o.flags.end(), [](const auto & f) {
                 return f.first == "codec_decoder" && f.second == kFastDecoder;
             });
-            o.fast_path = fast_decoder_file(fast && command != "options").string();
+            o.fast_path = fast_decoder_file(fast && command != "options").u8string();
         }
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));

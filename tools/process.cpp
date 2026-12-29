@@ -23,6 +23,13 @@ namespace irodori {
 #ifdef _WIN32
 namespace {
 
+std::wstring wide(const std::string & text) {
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), (int) text.size(), nullptr, 0);
+    std::wstring result(n, L'\0');
+    if (n) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), (int) text.size(), result.data(), n);
+    return result;
+}
+
 std::string quote_win_arg(const std::string & a) {
     if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
     std::string out = "\"";
@@ -54,9 +61,11 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
         if (i) cmdline.push_back(' ');
         cmdline += quote_win_arg(args[i]);
     }
+    auto command = wide(cmdline);
+    if (command.empty()) return f;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    HANDLE nul_err = quiet ? CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE nul_err = quiet ? CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
     HANDLE pipe_r = nullptr, pipe_w = nullptr;
     if (capture) {
         if (!CreatePipe(&pipe_r, &pipe_w, &sa, 0)) {
@@ -66,16 +75,14 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
         }
         SetHandleInformation(pipe_r, HANDLE_FLAG_INHERIT, 0);
     }
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = nul_in;
     si.hStdOutput = capture ? pipe_w : GetStdHandle(STD_ERROR_HANDLE);
     si.hStdError = quiet ? nul_err : GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION pi{};
-    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
-    mutable_cmd.push_back('\0');
-    const BOOL ok = CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
     if (capture) CloseHandle(pipe_w);
     if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
     if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
@@ -99,9 +106,11 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
 }
 
 bool on_path(const std::string & program) {
-    char buf[MAX_PATH];
-    if (SearchPathA(nullptr, program.c_str(), ".exe", MAX_PATH, buf, nullptr) > 0) return true;
-    return SearchPathA(nullptr, program.c_str(), nullptr, MAX_PATH, buf, nullptr) > 0;
+    const auto name = wide(program);
+    if (name.empty()) return false;
+    wchar_t buf[MAX_PATH];
+    return SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, buf, nullptr) ||
+           SearchPathW(nullptr, name.c_str(), nullptr, MAX_PATH, buf, nullptr);
 }
 #else
 Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
