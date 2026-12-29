@@ -72,8 +72,9 @@ int main(int argc, char ** argv) {
         }
         if (command == "voice") return irodori::voice(argc, argv);
         if (command == "update") return irodori::update(argc, argv);
-        std::fputs(kUsage, command.empty() || command == "--help" || command == "-h" ? stdout : stderr);
-        return command.empty() || command == "--help" || command == "-h" ? 0 : 2;
+        const bool help = command.empty() || command == "--help" || command == "-h";
+        std::fprintf(help ? stdout : stderr, "%sOptions for worker, say and serve:\n%s", kUsage, irodori::kBackendOptions);
+        return help ? 0 : 2;
     } catch (const std::exception & e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

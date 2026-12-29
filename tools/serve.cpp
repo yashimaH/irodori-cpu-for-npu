@@ -168,7 +168,11 @@ std::string command_line_json() {
            "{\"name\":\"precision\",\"type\":\"string\",\"default\":" + json_string(precisions_name(run)) + ",\"choices\":" + all +
            ",\"parts\":[" + part("dit", run.dit, all) + "," + part("codec", run.codec, all) + "," +
            part("attention", run.attention, "[\"f32\",\"bf16\"]") + "]}," +
-           "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
+           "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"},"
+#ifdef IRODORI_NPU
+           "{\"name\":\"npu\",\"type\":\"bool\",\"default\":false},{\"name\":\"xclbin\",\"type\":\"string\"},"
+#endif
+           "{\"name\":\"cpu\",\"type\":\"bool\",\"default\":false}]";
 }
 
 int options_command(const CommandLine & o, const Options & options, const std::string & name, bool can_fetch_fast) {
@@ -209,6 +213,7 @@ int options_command(const CommandLine & o, const Options & options, const std::s
                 "  --low-memory               builds each stage when it runs and frees it after\n"
                 "  --add-voice NAME=FILE      a voice file the worker and serve take by NAME\n",
                 threads(), threads_reason().c_str(), precisions_name(run).c_str());
+    std::fputs(kBackendOptions, stdout);
     return 0;
 }
 
@@ -267,9 +272,13 @@ int serve(int argc, char ** argv) {
             setenv("IRODORI_KERNELS", "npu", 1);
 #endif
         } else if (o.force_cpu) {
+            const char * forced = std::getenv("IRODORI_KERNELS");
+            const bool clear_npu = forced && std::strcmp(forced, "npu") == 0;
 #ifdef _WIN32
+            if (clear_npu) _putenv_s("IRODORI_KERNELS", "");
             _putenv_s("IRODORI_NO_NPU", "1");
 #else
+            if (clear_npu) unsetenv("IRODORI_KERNELS");
             setenv("IRODORI_NO_NPU", "1", 1);
 #endif
         }
