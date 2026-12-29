@@ -32,6 +32,7 @@
 #include "gguf.h"
 #include "kernels/avx512.h"
 #include "parallel.h"
+#include "path-env.h"
 
 #include "xrt/experimental/xrt_ini.h"
 #include "npu_utils/npu_utils.hpp"
@@ -161,8 +162,12 @@ inline void modulate_row_avx512(const float * xr, int dim, const RmsModulate & m
 std::string find_xclbin() {
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
-    if (!g_xclbin_override.empty()) candidates.emplace_back(g_xclbin_override);
-    if (const char * env = std::getenv("IRODORI_NPU_XCLBIN"); env && env[0]) candidates.emplace_back(env);
+    if (!g_xclbin_override.empty()) {
+        const auto path = fs::u8path(g_xclbin_override);
+        if (!fs::is_regular_file(path)) throw std::runtime_error("cannot open --xclbin " + g_xclbin_override);
+        return path.string();
+    }
+    candidates.push_back(path_from_env("IRODORI_NPU_XCLBIN"));
 #ifdef _WIN32
     wchar_t exe_buf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
@@ -173,7 +178,7 @@ std::string find_xclbin() {
     }
 #endif
 #ifdef IRODORI_DEFAULT_XCLBIN
-    candidates.emplace_back(IRODORI_DEFAULT_XCLBIN);
+    candidates.push_back(fs::u8path(IRODORI_DEFAULT_XCLBIN));
 #endif
     for (const fs::path & p : candidates) {
         std::error_code ec;
@@ -196,13 +201,15 @@ class ArrayLockGuard {
 public:
 #ifdef _WIN32
     explicit ArrayLockGuard(HANDLE h) : h_(h) {
-        if (h_) {
-            const DWORD r = WaitForSingleObject(h_, INFINITE);
-            locked_ = (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED);
+        const DWORD r = WaitForSingleObject(h_, INFINITE);
+        if (r == WAIT_ABANDONED) {
+            std::fprintf(stderr, "npu: previous owner abandoned Global\\flm_d3_array\n");
+        } else if (r != WAIT_OBJECT_0) {
+            throw std::runtime_error("cannot lock Global\\flm_d3_array (Windows error " + std::to_string(GetLastError()) + ")");
         }
     }
     ~ArrayLockGuard() {
-        if (locked_) ReleaseMutex(h_);
+        if (!ReleaseMutex(h_)) std::fprintf(stderr, "npu: cannot release Global\\flm_d3_array (Windows error %lu)\n", GetLastError());
     }
 #else
     explicit ArrayLockGuard(void *) {}
@@ -213,7 +220,6 @@ public:
 private:
 #ifdef _WIN32
     HANDLE h_ = nullptr;
-    bool locked_ = false;
 #endif
 };
 
@@ -250,12 +256,18 @@ public:
             min_rows_ = env_int("IRODORI_NPU_MIN_ROWS", 16);
             prof_ = env_truthy("IRODORI_NPU_PROF");
 
-            const std::string xclbin = find_xclbin();
-            if (xclbin.empty()) {
-                init_err_ = "audio_gemm.xclbin not found (set IRODORI_NPU_XCLBIN or place beside executable)";
-                return;
-            }
             try {
+                const std::string xclbin = find_xclbin();
+                if (xclbin.empty()) {
+                    throw std::runtime_error("audio_gemm.xclbin not found (set IRODORI_NPU_XCLBIN or place beside executable)");
+                }
+#ifdef _WIN32
+                // CreateMutex asks for all access to an existing FLM mutex, even when its ACL allows waiting.
+                array_mutex_ = CreateMutexExW(nullptr, L"Global\\flm_d3_array", 0, SYNCHRONIZE);
+                if (!array_mutex_) {
+                    throw std::runtime_error("cannot open Global\\flm_d3_array (Windows error " + std::to_string(GetLastError()) + ")");
+                }
+#endif
                 try {
                     xrt::ini::set("Runtime.disable_residency_controller", "true");
                 } catch (...) {
@@ -265,13 +277,10 @@ public:
                 xclbin_mgr_ = std::make_unique<npu_xclbin_manager>(device_npu2, device_.get(), /*enable_preemption=*/true);
                 app_mgr_ = xclbin_mgr_->register_xclbin(xclbin);
                 io_app_ = std::make_unique<npu_app>(app_mgr_->create_app());
-#ifdef _WIN32
-                array_mutex_ = CreateMutexA(nullptr, FALSE, "Global\\flm_d3_array");
-#endif
-                xclbin_path_ = xclbin;
                 ready_ = true;
             } catch (const std::exception & e) {
                 init_err_ = e.what();
+                std::fprintf(stderr, "npu: unavailable: %s\n", init_err_.c_str());
                 io_app_.reset();
                 app_mgr_ = nullptr;
                 xclbin_mgr_.reset();
@@ -282,7 +291,6 @@ public:
         return ready_;
     }
 
-    const std::string & xclbin_path() const { return xclbin_path_; }
     bool exact_a() const { return exact_a_; }
     bool exact_w() const { return exact_w_; }
     int min_rows() const { return min_rows_; }
@@ -645,7 +653,6 @@ private:
     std::once_flag init_once_;
     bool ready_ = false;
     std::string init_err_;
-    std::string xclbin_path_;
     bool exact_a_ = false;
     bool exact_w_ = false;
     int min_rows_ = 16;
