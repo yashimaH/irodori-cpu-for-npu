@@ -58,7 +58,8 @@ std::string latest() {
     const char * null_file = "/dev/null";
 #endif
     const Finished f =
-        run({"curl", "-fsLI", "--proto", "=https", "--proto-redir", "=https", "-o", null_file, "-w", "%{url_effective}", url}, true, true);
+        run({"curl", "-fsLI", "--proto", "=https", "--proto-redir", "=https", "-o", null_file, "-w", "%{url_effective}", url},
+            true, ChildStderr::Discard);
     const size_t tag = f.out.rfind("/v");
     const std::string version = tag == std::string::npos ? std::string() : trimmed(f.out.substr(tag + 2));
     if (f.code != 0 || !is_version(version)) throw std::runtime_error("cannot read the latest release from " + url);

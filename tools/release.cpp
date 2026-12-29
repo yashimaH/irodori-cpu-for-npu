@@ -170,7 +170,7 @@ std::string install_release(const ReleaseSource & source, const std::string & ve
     const fs::path folder = unpacked / name;
     const fs::path binary = folder / "irodori-cpu";
     if (!fs::is_regular_file(binary)) refuse(name + ".tar.gz has no " + name + "/irodori-cpu");
-    const Finished started = run({binary.u8string(), "--version"}, true, true);
+    const Finished started = run({binary.u8string(), "--version"}, true, ChildStderr::Discard);
     if (started.code != 0 || trimmed(started.out) != "irodori-cpu " + version) {
         refuse("the unpacked irodori-cpu says \"" + trimmed(started.out) + "\", not irodori-cpu " + version);
     }

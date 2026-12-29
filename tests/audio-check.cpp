@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "audio-eval.h"
@@ -23,6 +22,7 @@
 #include "audio/mp3-tables.h"
 #include "audio/mp3.h"
 #include "resample.h"
+#include "scratch.h"
 #include "wav.h"
 
 using namespace irodori;
@@ -295,13 +295,8 @@ int main(int argc, char ** argv) {
         std::printf("decoders: ffmpeg=%s, lame=%s, aac_at=%s\n",
                     ffmpeg.c_str(), lame.empty() ? "none" : lame.c_str(), has_aac_at ? "yes" : "no");
 
-        const std::filesystem::path tmp =
-            std::filesystem::temp_directory_path() / ("irodori-audio-check-" + std::to_string(getpid()));
-        std::filesystem::create_directories(tmp);
-        struct Cleanup {
-            std::filesystem::path p;
-            ~Cleanup() { std::error_code ec; std::filesystem::remove_all(p, ec); }
-        } cleanup{tmp};
+        const Scratch scratch;
+        const auto & tmp = scratch.dir;
 
         bool ok = check_tables_and_mdct();
 
@@ -327,9 +322,9 @@ int main(int argc, char ** argv) {
 
         // 1. Silence check (MP3 + AAC, primary and secondary decoders).
         {
-            const std::string mp3_p = (tmp / "silence.mp3").string();
-            const std::string aac_p = (tmp / "silence.aac").string();
-            const std::string wav_p = (tmp / "dec.wav").string();
+            const std::string mp3_p = (tmp / "silence.mp3").u8string();
+            const std::string aac_p = (tmp / "silence.aac").u8string();
+            const std::string wav_p = (tmp / "dec.wav").u8string();
             write_bytes(mp3_p, encode_with_chunk<Mp3Encoder>(silence, kRate, Mp3Encoder::kDefaultBitrateKbps, silence.size()));
             write_bytes(aac_p, encode_with_chunk<AacEncoder>(silence, kRate, AacEncoder::kDefaultBitrateKbps, silence.size()));
 
@@ -351,8 +346,8 @@ int main(int argc, char ** argv) {
         auto run_mp3_case = [&](const std::string & name, const std::vector<float> & sig, int br,
                                 double snr_bound, double seg_bound, const std::vector<size_t> & cpos, bool check_alt) {
             const std::string data = encode_with_chunk<Mp3Encoder>(sig, kRate, br, sig.size());
-            const std::string mp3_p = (tmp / "case.mp3").string();
-            const std::string wav_p = (tmp / "dec.wav").string();
+            const std::string mp3_p = (tmp / "case.mp3").u8string();
+            const std::string wav_p = (tmp / "dec.wav").u8string();
             write_bytes(mp3_p, data);
             std::string err;
             const auto dec = decode_ffmpeg(ffmpeg, "mp3", mp3_p, wav_p, err);
@@ -381,8 +376,8 @@ int main(int argc, char ** argv) {
                                 double snr_bound, double seg_bound, const std::vector<size_t> & cpos, bool check_alt) {
             const std::string data = encode_with_chunk<AacEncoder>(sig, kRate, br, sig.size());
             const double kbps = static_cast<double>(data.size()) * 8.0 / 1000.0 / (static_cast<double>(sig.size()) / kRate);
-            const std::string aac_p = (tmp / "case.aac").string();
-            const std::string wav_p = (tmp / "dec.wav").string();
+            const std::string aac_p = (tmp / "case.aac").u8string();
+            const std::string wav_p = (tmp / "dec.wav").u8string();
             write_bytes(aac_p, data);
             std::string err;
             const auto dec = decode_ffmpeg(ffmpeg, "aac", aac_p, wav_p, err);
@@ -423,8 +418,8 @@ int main(int argc, char ** argv) {
         for (int sr : {32000, 44100}) {
             std::vector<float> tone(static_cast<size_t>(sr));
             for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * std::sin(2.0f * static_cast<float>(kPi) * 1000.0f * i / sr);
-            const std::string mp3_p = (tmp / "sr.mp3").string();
-            const std::string wav_p = (tmp / "dec.wav").string();
+            const std::string mp3_p = (tmp / "sr.mp3").u8string();
+            const std::string wav_p = (tmp / "dec.wav").u8string();
             write_bytes(mp3_p, encode_with_chunk<Mp3Encoder>(tone, sr, 128, tone.size()));
             std::string err;
             const auto dec = decode_ffmpeg(ffmpeg, "mp3", mp3_p, wav_p, err);
@@ -436,8 +431,8 @@ int main(int argc, char ** argv) {
         for (int sr : {24000, 44100}) {
             std::vector<float> tone(static_cast<size_t>(sr));
             for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * std::sin(2.0f * static_cast<float>(kPi) * 1000.0f * i / sr);
-            const std::string aac_p = (tmp / "sr.aac").string();
-            const std::string wav_p = (tmp / "dec.wav").string();
+            const std::string aac_p = (tmp / "sr.aac").u8string();
+            const std::string wav_p = (tmp / "dec.wav").u8string();
             write_bytes(aac_p, encode_with_chunk<AacEncoder>(tone, sr, 96, tone.size()));
             std::string err;
             const auto dec = decode_ffmpeg(ffmpeg, "aac", aac_p, wav_p, err);

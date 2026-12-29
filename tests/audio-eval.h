@@ -7,10 +7,10 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <utility>
 #include <vector>
 
+#include "process.h"
 #include "wav.h"
 
 namespace irodori::test {
@@ -25,48 +25,13 @@ struct AudioScore {
 
 inline std::string find_tool(const char * name, const char * homebrew_path) {
     if (std::filesystem::exists(homebrew_path)) return homebrew_path;
-    const char * path_env = std::getenv("PATH");
-    if (!path_env) return {};
-    std::string dirs(path_env);
-    size_t start = 0;
-    while (start <= dirs.size()) {
-        const size_t colon = dirs.find(':', start);
-        const std::string dir = dirs.substr(start, colon == std::string::npos ? std::string::npos : colon - start);
-        if (!dir.empty()) {
-            const std::string cand = dir + "/" + name;
-            if (access(cand.c_str(), X_OK) == 0) return cand;
-        }
-        if (colon == std::string::npos) break;
-        start = colon + 1;
-    }
-    return {};
+    return on_path(name) ? name : "";
 }
 
 inline int run_cmd(const std::vector<std::string> & args, std::string & err_out) {
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return -1;
-    const pid_t pid = fork();
-    if (pid == 0) {
-        close(pipefd[0]);
-        dup2(pipefd[1], STDERR_FILENO);
-        dup2(pipefd[1], STDOUT_FILENO);
-        close(pipefd[1]);
-        std::vector<char *> argv;
-        argv.reserve(args.size() + 1);
-        for (const auto & s : args) argv.push_back(const_cast<char *>(s.c_str()));
-        argv.push_back(nullptr);
-        execv(argv[0], argv.data());
-        _exit(127);
-    }
-    close(pipefd[1]);
-    err_out.clear();
-    char buf[512];
-    ssize_t n;
-    while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) err_out.append(buf, static_cast<size_t>(n));
-    close(pipefd[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    auto result = run(args, true, ChildStderr::Merge);
+    err_out = std::move(result.out);
+    return result.code;
 }
 
 inline bool ffmpeg_has_decoder(const std::string & ffmpeg, const char * codec) {
@@ -76,7 +41,7 @@ inline bool ffmpeg_has_decoder(const std::string & ffmpeg, const char * codec) {
 }
 
 inline void write_bytes(const std::string & path, const std::string & data) {
-    std::ofstream f(path, std::ios::binary);
+    std::ofstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) throw std::runtime_error("cannot write " + path);
     f.write(data.data(), static_cast<std::streamsize>(data.size()));
 }

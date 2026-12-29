@@ -11,9 +11,8 @@
 #include <stdexcept>
 #include <string>
 
-#include <unistd.h>
-
 #include "gguf.h"
+#include "scratch.h"
 
 using namespace irodori;
 namespace fs = std::filesystem;
@@ -72,17 +71,18 @@ struct File {
     }
 };
 
-std::string write(const std::string & bytes) {
-    const fs::path path = fs::temp_directory_path() / ("gguf-check-" + std::to_string(getpid()) + ".gguf");
+fs::path write(const std::string & bytes) {
+    static const test::Scratch tmp;
+    const auto path = tmp.dir / "test.gguf";
     std::ofstream(path, std::ios::binary) << bytes;
-    return path.string();
+    return path;
 }
 
 void refused(const std::string & what, const File & f) {
-    const std::string path = write(f.bytes());
+    const auto path = write(f.bytes());
     bool threw = false;
     try {
-        const Gguf g(path);
+        const Gguf g(path.u8string());
     } catch (const std::runtime_error &) {
         threw = true;
     }
@@ -94,9 +94,9 @@ void refused(const std::string & what, const File & f) {
 
 int main() {
     {
-        const std::string path = write(File().bytes());
+        const auto path = write(File().bytes());
         try {
-            const Gguf g(path);
+            const Gguf g(path.u8string());
             const Tensor & t = g.tensor("t");
             check(t.ne.size() == 1 && t.ne[0] == 4 && t.bytes == 16 && (uintptr_t) t.data % alignof(float) == 0, "a well-formed file is read");
         } catch (const std::exception & e) {
@@ -142,7 +142,7 @@ int main() {
     {
         bool threw = false;
         try {
-            const Gguf g(fs::temp_directory_path().string());
+            const Gguf g(fs::temp_directory_path().u8string());
         } catch (const std::runtime_error &) {
             threw = true;
         }

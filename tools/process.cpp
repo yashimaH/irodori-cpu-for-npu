@@ -53,7 +53,7 @@ std::string quote_win_arg(const std::string & a) {
 
 }  // namespace
 
-Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
+Finished run(const std::vector<std::string> & args, bool capture, ChildStderr errors) {
     Finished f;
     if (args.empty()) return f;
     std::string cmdline;
@@ -65,7 +65,10 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
     if (command.empty()) return f;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    HANDLE nul_err = quiet ? CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
+    HANDLE nul_err = INVALID_HANDLE_VALUE;
+    if (errors == ChildStderr::Discard) {
+        nul_err = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
     HANDLE pipe_r = nullptr, pipe_w = nullptr;
     if (capture) {
         if (!CreatePipe(&pipe_r, &pipe_w, &sa, 0)) {
@@ -80,7 +83,8 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = nul_in;
     si.hStdOutput = capture ? pipe_w : GetStdHandle(STD_ERROR_HANDLE);
-    si.hStdError = quiet ? nul_err : GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdError = errors == ChildStderr::Discard ? nul_err : GetStdHandle(STD_ERROR_HANDLE);
+    if (errors == ChildStderr::Merge) si.hStdError = si.hStdOutput;
     PROCESS_INFORMATION pi{};
     const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
     if (capture) CloseHandle(pipe_w);
@@ -113,7 +117,7 @@ bool on_path(const std::string & program) {
            SearchPathW(nullptr, name.c_str(), nullptr, MAX_PATH, buf, nullptr);
 }
 #else
-Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
+Finished run(const std::vector<std::string> & args, bool capture, ChildStderr errors) {
     Finished f;
     int pipe_fds[2] = {-1, -1};
     if (capture && pipe(pipe_fds) != 0) return f;
@@ -127,7 +131,8 @@ Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
     } else {
         posix_spawn_file_actions_adddup2(&actions, 2, 1);
     }
-    if (quiet) posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    if (errors == ChildStderr::Discard) posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    if (errors == ChildStderr::Merge) posix_spawn_file_actions_adddup2(&actions, 1, 2);
     std::vector<char *> argv;
     for (const std::string & a : args) argv.push_back(const_cast<char *>(a.c_str()));
     argv.push_back(nullptr);

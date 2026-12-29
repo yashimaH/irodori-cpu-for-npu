@@ -2,7 +2,10 @@
 // ffmpeg's own decoder, and with libopus where ffmpeg has it.
 
 #include "audio/opus.h"
+#include "path-env.h"
+#include "process.h"
 #include "resample.h"
+#include "scratch.h"
 #include "wav.h"
 
 #include <algorithm>
@@ -18,8 +21,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -32,19 +33,7 @@ void check(bool condition, const std::string & message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-struct Scratch {
-    fs::path dir;
-
-    Scratch() {
-        auto pattern = (fs::temp_directory_path() / "opus-check-XXXXXX").string();
-        check(mkdtemp(pattern.data()) != nullptr, "cannot make temporary directory");
-        dir = pattern;
-    }
-    ~Scratch() {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-    }
-};
+using irodori::test::Scratch;
 
 uint64_t little(std::string_view s, size_t at, int bytes) {
     uint64_t value = 0;
@@ -145,27 +134,14 @@ std::string encode(const Samples & input, int bitrate, size_t chunk, bool stream
 }
 
 // Returns ffmpeg's messages, and its exit status in failed.
-std::string run_ffmpeg(const Scratch & scratch, const fs::path & in, const fs::path & out, const char * decoder,
+std::string run_ffmpeg(const fs::path & in, const fs::path & out, const char * decoder,
                        const char * messages, bool & failed) {
-    const auto errors = scratch.dir / "errors";
-    const char * program = std::getenv("FFMPEG");
-    if (!program) program = "ffmpeg";
-    const pid_t child = fork();
-    check(child >= 0, "fork failed");
-    if (!child) {
-        if (!std::freopen(errors.c_str(), "w", stderr)) _exit(126);
-        execlp(program, program, "-nostdin", "-v", messages, "-xerror", "-err_detect", "explode", "-y",
-               "-c:a", decoder, "-i", in.c_str(), "-f", "f32le", out.c_str(), (char *) nullptr);
-        _exit(127);
-    }
-    int status;
-    pid_t pid;
-    do {
-        pid = waitpid(child, &status, 0);
-    } while (pid < 0 && errno == EINTR);
-    failed = pid != child || !WIFEXITED(status) || WEXITSTATUS(status);
-    std::ifstream log(errors);
-    return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    const auto program = irodori::path_from_env("FFMPEG");
+    auto result = irodori::run({program.empty() ? "ffmpeg" : program.u8string(), "-nostdin", "-v", messages, "-xerror",
+                                "-err_detect", "explode", "-y", "-c:a", decoder, "-i", in.u8string(), "-f", "f32le", out.u8string()},
+                               true, irodori::ChildStderr::Merge);
+    failed = result.code != 0;
+    return result.out;
 }
 
 Samples decode(const Scratch & scratch, const std::string & stream, size_t samples) {
@@ -180,7 +156,7 @@ Samples decode(const Scratch & scratch, const std::string & stream, size_t sampl
     for (const char * decoder : {"libopus", "opus"}) {
         if (decoder[0] == 'l' && !libopus) continue;
         bool failed;  // ffmpeg warns of any output without samples.
-        const auto message = run_ffmpeg(scratch, file, pcm, decoder, samples ? "warning" : "error", failed);
+        const auto message = run_ffmpeg(file, pcm, decoder, samples ? "warning" : "error", failed);
         if (failed && message.find("Unknown decoder") != std::string::npos) {
             std::puts("this ffmpeg has no libopus: decoding with its own decoder only");
             libopus = false;

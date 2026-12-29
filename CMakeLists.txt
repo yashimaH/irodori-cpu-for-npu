@@ -203,6 +203,10 @@ if(IRODORI_NPU)
     npu_root(IRODORI_FLM_ROOT "../FastFlowLM" "Path to the ROCm/FastFlowLM repository")
 
     set(IRODORI_XRT_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/XRT/src/runtime_src/core/include")
+    if(NOT EXISTS "${IRODORI_XRT_INCLUDE}/xrt/xrt_bo.h"
+       AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../XRT/src/runtime_src/core/include/xrt/xrt_bo.h")
+        get_filename_component(IRODORI_XRT_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../XRT/src/runtime_src/core/include" ABSOLUTE)
+    endif()
     set(IRODORI_XRT_LIB "${IRODORI_NPU_DEPS_ROOT}/xrtNPUfromDLL/xrt_coreutil.lib")
     set(IRODORI_BOOST_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/boost_1_88_0")
     set(IRODORI_AIEBU_LIB "${IRODORI_FLM_ROOT}/src/lib/xrt/aiebu_static.lib")
@@ -234,7 +238,8 @@ if(IRODORI_NPU)
     target_link_libraries(irodori PUBLIC "${IRODORI_XRT_LIB}" "${IRODORI_AIEBU_LIB}")
 endif()
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+# peak uses GNU inline assembly and per-function target attributes.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT MSVC)
     add_executable(peak bench/peak.cpp)
     target_link_libraries(peak PRIVATE Threads::Threads)
 endif()
@@ -318,13 +323,16 @@ target_link_libraries(encoder-check PRIVATE irodori)
 add_executable(signature-check tests/signature-check.cpp)
 target_link_libraries(signature-check PRIVATE irodori-release)
 
-add_executable(update-check tests/update-check.cpp)
-target_link_libraries(update-check PRIVATE irodori-release)
+# The fake releases contain POSIX shell scripts and exercise install.sh's symlinks.
+if(UNIX)
+    add_executable(update-check tests/update-check.cpp)
+    target_link_libraries(update-check PRIVATE irodori-release)
+endif()
 
 add_executable(opus-check tests/opus-check.cpp)
-target_link_libraries(opus-check PRIVATE irodori)
+target_link_libraries(opus-check PRIVATE irodori irodori-release)
 add_executable(audio-check tests/audio-check.cpp)
-target_link_libraries(audio-check PRIVATE irodori)
+target_link_libraries(audio-check PRIVATE irodori irodori-release)
 
 if(IRODORI_NPU)
     foreach(_npu_target IN ITEMS irodori-cpu stage-profile kernels-check)
