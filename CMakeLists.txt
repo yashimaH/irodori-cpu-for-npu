@@ -191,6 +191,17 @@ endif()
 target_link_libraries(irodori PUBLIC Threads::Threads)
 
 if(IRODORI_NPU)
+    # Use the npu-talk checkout layout unless the environment or a cache entry overrides it.
+    function(npu_root name relative description)
+        set(root "$ENV{${name}}")
+        if(root STREQUAL "")
+            get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/${relative}" ABSOLUTE)
+        endif()
+        set(${name} "${root}" CACHE PATH "${description}")
+    endfunction()
+    npu_root(IRODORI_NPU_DEPS_ROOT "../.." "Root of Windows XRT and Boost dependencies")
+    npu_root(IRODORI_FLM_ROOT "../FastFlowLM" "Path to the ROCm/FastFlowLM repository")
+
     set(IRODORI_XRT_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/XRT/src/runtime_src/core/include")
     set(IRODORI_XRT_LIB "${IRODORI_NPU_DEPS_ROOT}/xrtNPUfromDLL/xrt_coreutil.lib")
     set(IRODORI_BOOST_INCLUDE "${IRODORI_NPU_DEPS_ROOT}/boost_1_88_0")
@@ -203,7 +214,8 @@ if(IRODORI_NPU)
                           "${IRODORI_AIEBU_LIB}" "${IRODORI_FLM_INCLUDE}/npu_utils/npu_utils.hpp"
                           "${IRODORI_AUDIO_GEMM_INCLUDE}/qwen3_asr_audio_gemm_seq.hpp" "${IRODORI_AUDIO_GEMM_XCLBIN}")
         if(NOT EXISTS "${_req}")
-            message(FATAL_ERROR "IRODORI_NPU=ON missing required file: ${_req}")
+            message(FATAL_ERROR "IRODORI_NPU=ON missing required file: ${_req}\n"
+                                "Set IRODORI_NPU_DEPS_ROOT and IRODORI_FLM_ROOT with -D or in the environment.")
         endif()
     endforeach()
 
