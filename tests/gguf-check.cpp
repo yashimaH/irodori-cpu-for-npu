@@ -104,6 +104,19 @@ int main() {
         }
         fs::remove(path);
     }
+    {
+        File large;
+        large.ne = 65536;
+        const auto path = write(large.bytes() + std::string(large.ne * sizeof(float) - 16, '\x7b'));
+        {
+            const Gguf g(path.u8string());
+            const Tensor & t = g.tensor("t");
+            const std::string before(static_cast<const char *>(t.data), t.bytes);
+            g.release(t);
+            check(std::memcmp(t.data, before.data(), before.size()) == 0, "released file pages can be read again");
+        }
+        fs::remove(path);
+    }
     File f;
     f.alignment = 0;
     refused("general.alignment 0", f);

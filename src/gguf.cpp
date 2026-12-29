@@ -20,12 +20,18 @@ namespace irodori {
 
 namespace {
 
-#ifndef _WIN32
 uintptr_t page_size() {
+#ifdef _WIN32
+    static const uintptr_t page = [] {
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        return info.dwPageSize;
+    }();
+#else
     static const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+#endif
     return page;
 }
-#endif
 
 enum : uint32_t {
     kU8 = 0, kI8, kU16, kI16, kU32, kI32, kF32, kBool, kString, kArray, kU64, kI64, kF64,
@@ -292,9 +298,6 @@ Gguf::~Gguf() {
 }
 
 void Gguf::release(const Tensor & t) const {
-#ifdef _WIN32
-    (void) t;
-#else
     // The pages of a private read-only file mapping are dropped and read from the file again on the next access. Kept,
     // they raised the worker's peak resident memory to 4.33 GiB with a model file of 1.92 GB (development machine,
     // 2026-12-10), against Muse's 5.5 GiB in all. Dropping each tensor once packed avoids holding both a component's
@@ -302,10 +305,15 @@ void Gguf::release(const Tensor & t) const {
     const uintptr_t page = page_size();
     const uintptr_t begin = ((uintptr_t) t.data + page - 1) & ~(page - 1);
     const uintptr_t end = ((uintptr_t) t.data + t.bytes) & ~(page - 1);
-    if (end > begin && madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
+    if (end <= begin) return;
+#ifdef _WIN32
+    // VirtualUnlock evicts unlocked pages from the working set and reports ERROR_NOT_LOCKED in that case.
+    if (!VirtualUnlock((void *) begin, end - begin) && GetLastError() != ERROR_NOT_LOCKED) {
+#else
+    if (madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
+#endif
         throw std::runtime_error("cannot release the pages of " + t.name);
     }
-#endif
 }
 
 void Gguf::prefetch(const void * data, size_t bytes) const {
