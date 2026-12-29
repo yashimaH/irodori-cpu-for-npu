@@ -271,7 +271,13 @@ void connection(Socket fd, const Config & config, const Handler & handle) {
             std::fprintf(stderr, "serve: %s\n", e.what());
             reply.fail({500, "The request failed", "", "internal"});
         }
-        if (reply.close) return;
+        if (reply.close) {
+#ifdef _WIN32
+            // With an unread request body, closesocket can reset the connection before the error reaches the client.
+            shutdown((SOCKET) fd, SD_SEND);
+#endif
+            return;
+        }
     }
 }
 
@@ -382,40 +388,38 @@ void listen(const Config & config, const Handler & handle) {
     hints.ai_family = AF_UNSPEC;
     const int error = getaddrinfo(config.host.c_str(), std::to_string(config.port).c_str(), &hints, &addresses);
     if (error) throw std::runtime_error("cannot resolve --host: " + std::string(gai_strerror(error)));
-    Socket server = -1;
-    for (auto * addr = addresses; addr; addr = addr->ai_next) {
 #ifdef _WIN32
-        SOCKET s = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-        if (s == INVALID_SOCKET) continue;
-        server = (Socket) s;
-        const BOOL one = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof one);
-        if (!bind(s, addr->ai_addr, (int) addr->ai_addrlen) && !::listen(s, kConnections)) break;
-        closesocket(s);
-        server = -1;
+    constexpr SOCKET invalid = INVALID_SOCKET;
 #else
-        server = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-        if (server < 0) continue;
-        const int one = 1;
-        setsockopt((int) server, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-        if (!bind((int) server, addr->ai_addr, addr->ai_addrlen) && !::listen((int) server, kConnections)) break;
-        ::close((int) server);
-        server = -1;
+    constexpr int invalid = -1;
 #endif
+    auto server = invalid;
+    for (auto * addr = addresses; addr; addr = addr->ai_next) {
+        server = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+        if (server == invalid) continue;
+#ifdef _WIN32
+        // SO_REUSEADDR on Windows lets another listener take the same address and port.
+        const BOOL one = TRUE;
+        if (setsockopt(server, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&one), sizeof one)) {
+            closesocket(server);
+            server = invalid;
+            continue;
+        }
+#else
+        const int one = 1;
+        setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#endif
+        if (!bind(server, addr->ai_addr, (socklen_t) addr->ai_addrlen) && !::listen(server, kConnections)) break;
+        close_socket(server);
+        server = invalid;
     }
     freeaddrinfo(addresses);
-    if (server < 0) throw std::runtime_error("cannot listen on " + config.host + ":" + std::to_string(config.port));
+    if (server == invalid) throw std::runtime_error("cannot listen on " + config.host + ":" + std::to_string(config.port));
     sockaddr_storage bound{};
     auto * address = reinterpret_cast<sockaddr *>(&bound);
     socklen_t size = sizeof bound;
     char port[32];
-    if (getsockname(
-#ifdef _WIN32
-            (SOCKET) server,
-#else
-            (int) server,
-#endif
-            address, &size) || getnameinfo(address, size, nullptr, 0, port, sizeof port, NI_NUMERICSERV)) {
+    if (getsockname(server, address, &size) || getnameinfo(address, size, nullptr, 0, port, sizeof port, NI_NUMERICSERV)) {
         close_socket(server);
         throw std::runtime_error("cannot read the bound port");
     }
@@ -427,7 +431,7 @@ void listen(const Config & config, const Handler & handle) {
     std::atomic<int> active{0};
     for (;;) {
 #ifdef _WIN32
-        SOCKET c = accept((SOCKET) server, nullptr, nullptr);
+        SOCKET c = accept(server, nullptr, nullptr);
         if (c == INVALID_SOCKET) {
             std::fprintf(stderr, "accept: WSA error %d\n", WSAGetLastError());
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -435,7 +439,7 @@ void listen(const Config & config, const Handler & handle) {
         }
         const Socket fd = (Socket) c;
 #else
-        const Socket fd = accept((int) server, nullptr, nullptr);
+        const Socket fd = accept(server, nullptr, nullptr);
         if (fd < 0) {
             if (errno != EINTR) {
                 std::fprintf(stderr, "accept: %s\n", std::strerror(errno));

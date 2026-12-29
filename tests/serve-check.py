@@ -91,6 +91,15 @@ def error(response, status=400, code="invalid_argument", param=None):
 
 
 def protocol(port):
+    if sys.platform == "win32":
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                other.bind(("127.0.0.1", port))
+            except OSError as e:
+                assert e.winerror in (10013, 10048), e  # WSAEACCES or WSAEADDRINUSE
+            else:
+                raise AssertionError("another listener can take serve's port")
     with socket.create_connection(("127.0.0.1", port), 10) as sock:
         sock.sendall(b"GET /health HTTP/1.1\nHost: localhost\n\n")
         response = http.client.HTTPResponse(sock)
