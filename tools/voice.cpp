@@ -49,7 +49,8 @@ int voice(int argc, char ** argv) {
     const Gguf file(model_file(model));
     VoiceRecipe recipe{files, std::nullopt};
     if (!keep) recipe.lufs = lufs ? *lufs : model_lufs(file);
-    const Kernels kernels = select_kernels(Precisions{});
+    // The voice encoder has no DiT products, even when synthesis runs with IRODORI_KERNELS=npu.
+    const Kernels kernels = select_kernels(Precisions{}, nullptr, /*cpu_only=*/true);
     make_voice_file(file, kernels, recipe, out);
     std::fprintf(stderr, "wrote %s from %zu recording%s\n", out.c_str(), files.size(), files.size() == 1 ? "" : "s");
     return 0;

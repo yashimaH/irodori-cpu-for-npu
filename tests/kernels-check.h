@@ -59,7 +59,7 @@ bool check_upsample(const Kernels & fast, const Kernels & plain, Precision p);
 bool check_conv_out(const Kernels & fast, const Kernels & plain, Precision p);
 bool check_residual_units(const Kernels & fast, Precision p, DType type);
 #ifdef IRODORI_NPU
-bool check_npu(const Kernels & fast, const Kernels & plain, Precision p);
+bool check_npu(const Kernels & fast, const Kernels & plain, DType type);
 #endif
 
 }  // namespace irodori

@@ -271,19 +271,9 @@ int serve(int argc, char ** argv) {
             unsetenv("IRODORI_NO_NPU");
             setenv("IRODORI_KERNELS", "npu", 1);
 #endif
-        } else if (o.force_cpu) {
-            const char * forced = std::getenv("IRODORI_KERNELS");
-            const bool clear_npu = forced && std::strcmp(forced, "npu") == 0;
-#ifdef _WIN32
-            if (clear_npu) _putenv_s("IRODORI_KERNELS", "");
-            _putenv_s("IRODORI_NO_NPU", "1");
-#else
-            if (clear_npu) unsetenv("IRODORI_KERNELS");
-            setenv("IRODORI_NO_NPU", "1", 1);
-#endif
         }
         const char * why = nullptr;
-        const Kernels kernels = command == "options" ? plain_kernels() : select_kernels(o.precision, &why);
+        const Kernels kernels = command == "options" ? plain_kernels() : select_kernels(o.precision, &why, o.force_cpu);
         const std::string lanes =
             o.parallel > 1 ? ", " + std::to_string(o.parallel) + " syntheses at once on " + std::to_string(lane_threads(o.parallel)) + " threads each" : "";
         if (command != "options") {

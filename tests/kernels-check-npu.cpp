@@ -8,10 +8,9 @@
 
 namespace irodori {
 
-bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
+bool check_npu(const Kernels & fast, const Kernels & plain, DType type) {
     std::mt19937 g(31);
     std::normal_distribution<float> unit(0.0f, 1.0f);
-    const DType type = p == Precision::F32 ? DType::F32 : p == Precision::BF16 ? DType::F16 : DType::Q8_0;
     bool ok = true;
     struct Shape {
         int in, count, rows;
@@ -32,7 +31,7 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
         LinearOut outputs[2];
         for (int i = 0; i < s.count; i++) {
             source[i] = weight(type, s.in, out, 1, g);
-            fast.pack(source[i].source, format_for(p, type, "weight"), packed[i]);
+            fast.pack(source[i].source, format_for(fast.precision, type, "weight"), packed[i]);
             plain.pack(source[i].source, format_for(Precision::F32, type, "weight"), ref[i]);
             bias[i].resize(out);
             for (float & v : bias[i]) v = 0.1f * unit(g);
@@ -49,8 +48,8 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
             std::vector<float> expected(y[i].size());
             plain.conv1d(s.count == 1 ? x.data() : h.data(), s.rows, ref[i], bias[i].data(), 1, expected.data());
             const double db = snr(y[i], expected);
-            // Shared exponents per eight values even at f32 gave 40.09 dB and up on XDNA2 (2026-12-30).
-            const bool pass = calls > 0 && db >= 38;
+            // BFP16 gave 40.09 dB and up on XDNA2 (2026-12-30). A set offering f32 must meet the usual f32 bound.
+            const bool pass = calls > 0 && db >= (fast.precision == Precision::F32 ? 100 : 38);
             std::printf("BFP16 from %-4s %d x %d x %d, output %d/%d, device calls %llu: %s SNR %s\n",
                         type_name(type), s.rows, s.in, out, i + 1, s.count, (unsigned long long) calls,
                         pass ? "ok" : "FAILED", snr_text(db).c_str());

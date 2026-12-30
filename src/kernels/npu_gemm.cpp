@@ -673,6 +673,11 @@ Fit npu_fit(const Precisions & p, std::string & note) {
             break;
         }
     }
+    // Even splitting both operands leaves audio_gemm's BF16 output below the f32 synthesis bound.
+    if (p.dit == Precision::F32) {
+        note = "XDNA2 uses BFP16 for DiT and cannot provide f32 (use --cpu or --precision f32,dit=bf16)";
+        return Fit::LacksPart;
+    }
     std::string err;
     if (!NpuEngine::instance().ensure_ready(err)) {
         note = "XDNA2 NPU unavailable (" + err + ")";

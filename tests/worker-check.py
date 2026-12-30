@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -49,6 +50,13 @@ def b64(data):
 
 def chunks(binary, model):
     description = json.loads(subprocess.check_output([binary, "options", model, "--json"]))
+    if any(o["name"] == "npu" for o in description["command_line"]):
+        # XDNA2's BFP16 products cannot meet the f32 bound. An explicit CPU choice must still work.
+        cmd = [binary, "worker", model, "--low-memory", "--precision", "f32"]
+        refused = subprocess.run([*cmd, "--npu"], input=b"", capture_output=True)
+        assert refused.returncode and json.loads(refused.stdout)["type"] == "fatal"
+        ready = subprocess.check_output([*cmd, "--cpu"], input=b"", env=dict(os.environ, IRODORI_KERNELS="npu"))
+        assert json.loads(ready.splitlines()[0])["type"] == "ready"
     fixed = not any(o["name"] == "steps" for o in description["options"])
     flags = ["--threads", "4", "--seconds", "0.51", "--keep-tail"]
     if not fixed:

@@ -201,12 +201,6 @@ int main() {
             compared = true;
             Kernels fast = kernels_at(set.kernels(), p);
             const Kernels & plain = plain_kernels();
-#ifdef IRODORI_NPU
-            if (std::string(set.name) == "npu") {
-                missing_npu = false;
-                ok = check_npu(fast, plain, p) && ok;
-            }
-#endif
             if (p == Precision::F32) {
                 std::vector<float> ta(4097), tb(4097);
                 for (size_t i = 0; i < ta.size(); i++) ta[i] = tb[i] = -8.0f + 16.0f * (float) i / (float) (ta.size() - 1);
@@ -288,6 +282,12 @@ int main() {
                 std::printf("q8_0  from Q8_0 linear_group 96 %s\n", same ? "ok     equal to separate calls" : "FAILED differs from separate calls");
             }
             for (DType type : {DType::F32, DType::F16, DType::Q8_0}) {
+#ifdef IRODORI_NPU
+                if (std::string(set.name) == "npu") {
+                    missing_npu = false;
+                    ok = check_npu(fast, plain, type) && ok;
+                }
+#endif
                 // in 96 and 1280 are whole blocks; 70 is not, as the speaker encoder's 1996 is not. 65 leaves an unpaired BF16
                 // value, and 33 channels a single one in the last panel. out 80 leaves int8's last tile of 48 channels 32,
                 // which it takes with two vectors. The distilled decoders' last block has 24 channels, half a tile of AVX-512's.

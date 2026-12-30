@@ -230,9 +230,9 @@ const std::vector<KernelSet> & kernel_sets();
  * The fastest set this CPU runs every part of `p` on, or the one IRODORI_KERNELS names; `why` says which and why. A CPU
  * that has a set's base instructions but not what a part needs (AVX512_BF16, AVX512_VNNI) runs the next set that has
  * it, and `why` names what the faster one lacks; it is refused rather than run on the plain kernels. Its products run
- * at the DiT's precision; kernels_at() gives each part its own.
+ * at the DiT's precision; kernels_at() gives each part its own. CPU-only jobs ignore an inherited NPU selection.
  */
-Kernels select_kernels(const Precisions & p, const char ** why = nullptr);
+Kernels select_kernels(const Precisions & p, const char ** why = nullptr, bool cpu_only = false);
 
 /** The set for one part: its products at `products`, and the DiT's attention at `attention`. */
 Kernels kernels_at(const Kernels & set, Precision products, Precision attention = Precision::F32);

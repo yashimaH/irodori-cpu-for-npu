@@ -10,6 +10,7 @@
 #endif
 
 #include "cores.h"
+#include "error.h"
 #include "kernels.h"
 #include "parallel.h"
 #ifdef IRODORI_NPU
@@ -365,23 +366,31 @@ const std::vector<KernelSet> & kernel_sets() {
     return sets;
 }
 
-Kernels select_kernels(const Precisions & p, const char ** why) {
+Kernels select_kernels(const Precisions & p, const char ** why, bool cpu_only) {
     // why points into this, which lives as long as the process; a set is chosen once for a run.
     static std::string message;
     const KernelSet * chosen = nullptr;
     std::string note;
-    if (const char * forced = std::getenv("IRODORI_KERNELS"); forced && *forced) {
+    const char * forced = std::getenv("IRODORI_KERNELS");
+    if (cpu_only && forced && std::string(forced) == "npu") forced = nullptr;
+    if (forced && *forced) {
         std::string names;
         for (const KernelSet & s : kernel_sets()) {
             names += names.empty() ? s.name : std::string(", ") + s.name;
             if (std::string(s.name) == forced) chosen = &s;
         }
         if (!chosen) throw std::runtime_error(std::string("IRODORI_KERNELS names ") + forced + ", which this build lacks; it has " + names);
-        if (chosen->fit(p, note) != Fit::Runs) throw std::runtime_error(std::string("IRODORI_KERNELS=") + forced + ": " + note);
+        const Fit fit = chosen->fit(p, note);
+        if (fit != Fit::Runs) {
+            const std::string error = std::string("IRODORI_KERNELS=") + forced + ": " + note;
+            if (fit == Fit::LacksPart) throw RequestError("unsupported", error, "precision");
+            throw std::runtime_error(error);
+        }
         message = std::string("IRODORI_KERNELS=") + forced + ", " + note;
     } else {
         std::string lacks_set, lacks_part;
         for (const KernelSet & s : kernel_sets()) {
+            if (cpu_only && std::string(s.name) == "npu") continue;
             const Fit fit = s.fit(p, note);
             if (fit == Fit::Runs) {
                 chosen = &s;
