@@ -100,6 +100,15 @@ def protocol(port):
                 assert e.winerror in (10013, 10048), e  # WSAEACCES or WSAEADDRINUSE
             else:
                 raise AssertionError("another listener can take serve's port")
+        # Windows can reset a connection with unread data before the client receives the rejection.
+        with socket.create_connection(("127.0.0.1", port), 10) as sock:
+            head = (f"POST {SPEECH} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {KEY}\r\n"
+                    f"Content-Length: {17 << 20}\r\n\r\n")
+            sock.sendall(head.encode() + b"x" * (512 << 10))
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            error(response, 413, "out_of_range")
+            assert response.will_close
     with socket.create_connection(("127.0.0.1", port), 10) as sock:
         sock.sendall(b"GET /health HTTP/1.1\nHost: localhost\n\n")
         response = http.client.HTTPResponse(sock)

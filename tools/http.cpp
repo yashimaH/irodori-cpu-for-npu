@@ -71,6 +71,24 @@ void close_socket(Socket fd) {
 #endif
 }
 
+#ifdef _WIN32
+// After SD_SEND, unread request bytes can still make closesocket reset a 4xx response.
+// Drain them without letting a client keep a connection slot by continuing to write.
+void drain_rejected(SOCKET fd) {
+    using namespace std::chrono;
+    const auto deadline = steady_clock::now() + milliseconds(250);
+    WSAPOLLFD p{fd, POLLIN, 0};
+    char discard[8192];
+    for (size_t n = 0; n < kBody;) {
+        const auto ms = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        if (ms <= 0 || WSAPoll(&p, 1, (int) ms) <= 0 || !(p.revents & POLLIN)) return;
+        const int got = recv(fd, discard, (int) sizeof discard, 0);
+        if (got <= 0) return;
+        n += (size_t) got;
+    }
+}
+#endif
+
 void output(Socket fd, const std::string & bytes) {
     for (size_t i = 0; i < bytes.size();) {
 #ifdef _WIN32
@@ -273,8 +291,7 @@ void connection(Socket fd, const Config & config, const Handler & handle) {
         }
         if (reply.close) {
 #ifdef _WIN32
-            // With an unread request body, closesocket can reset the connection before the error reaches the client.
-            shutdown((SOCKET) fd, SD_SEND);
+            if (shutdown((SOCKET) fd, SD_SEND) == 0 && !read) drain_rejected((SOCKET) fd);
 #endif
             return;
         }
