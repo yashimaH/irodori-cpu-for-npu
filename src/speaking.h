@@ -9,7 +9,7 @@ namespace irodori {
 
 /** How a text becomes requests. */
 enum class Split {
-    /** Each sentence is a request of its own: serve. */
+    /** serve splits by sentence with a stored voice. Without one it tries the whole text once. */
     Sentences,
     /** The text is one request, split only when it is refused as too long: the worker and say, whose caller chose it. */
     Refused,

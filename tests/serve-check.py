@@ -214,7 +214,7 @@ def controls(port):
         for broken in (base64.b64encode(b"RIFF\0\0\0\0WAVEjunk").decode(), base64.b64encode(b"not a wave file").decode(), "", WAVE[:-1]):
             error(request(conn, body={**BASE, "original_audio": broken, "original_text": "はい"}), param="original_audio")
         error(request(conn, body={"input": "はい"}), param="voice")
-        error(request(conn, body={**BASE, "input": "はい。次。"}), param="voice")
+        error(request(conn, body={**BASE, "input": "はい。次。" * 500}), param="voice")
         error(request(conn, body={**BASE, "model": RF, "voice": "me", "voice_caption": "明るい"}), param="voice_caption")
         error(request(conn, body={**BASE, "input": "🌸" * 4096, "speed": -1}), code="out_of_range", param="speed")
         assert success(request(conn, "/health")) == {"status": "ok"} and conn.sock is live
@@ -266,6 +266,9 @@ def audio(port, reference, continuation):
         assert wav == reference
         raw = pcm(wav)
         assert raw == success(get(response_format="pcm", sample_rate=48000), "audio/pcm")
+        # Without a stored voice, all sentences that fit must share one draw and one --seconds duration.
+        joined = success(get(input="はい。次。", response_format="pcm", sample_rate=48000), "audio/pcm")
+        assert len(joined) == len(raw) and joined != raw
         flac = success(get(response_format="flac"), "audio/flac")
         decoded = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", "-", "-f", "s16le", "-"], input=flac)
         assert decoded == raw
@@ -289,7 +292,7 @@ def audio(port, reference, continuation):
         assert one + bytes(2 * 14400) + one == two
         lines = success(get(input="はい。\nはい。", voice="me", response_format="pcm", sample_rate=48000), "audio/pcm")
         assert one + bytes(2 * 33600) + one == lines
-        guided = success(get(model=RF, voice_caption="低い声", instructions="明るく", response_format="wav"), "audio/wav")
+        guided = success(get(model=RF, input="はい。次。", voice_caption="低い声", instructions="明るく", response_format="wav"), "audio/wav")
         assert len(pcm(guided)) == len(raw) and pcm(guided) != raw
         # The second sentence is empty after normalization, when the first has already gone out.
         broken = get(input="はい。▼", voice="me", response_format="pcm", stream_format="sse")
