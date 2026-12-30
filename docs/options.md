@@ -95,9 +95,9 @@ v5-Small だけが受け付けるもの:
 
 ## Windows で NPU を使う
 
-AMD XDNA2 と AVX-512 に対応した Windows x64 のパソコンで、Visual Studio の C++ 開発環境を使います。FastFlowLM のソース、XRT のヘッダーとライブラリー、Boost が必要です。
+AMD XDNA2 と AVX-512 に対応した Windows x64 のパソコンで、Visual Studio の C++ 開発環境を使います。FastFlowLM のソース、XRT のヘッダーとインポートライブラリーが必要です。
 
-`irodori-cpu` フォルダーを基準に、FastFlowLM は `../FastFlowLM` に置きます。`../../` に `XRT`、`xrtNPUfromDLL/xrt_coreutil.lib`、`boost_1_88_0` を置きます。`XRT` だけは `../XRT` にも置けます。別の場所を使う場合は、初回のビルド前に環境変数 `IRODORI_FLM_ROOT` に FastFlowLM のフォルダーを、`IRODORI_NPU_DEPS_ROOT` に残りの3つが入るフォルダーを指定してください。CMake の `-D` でも同じ名前で指定できます。
+`irodori-cpu` フォルダーを基準に、FastFlowLM は `../FastFlowLM` に置きます。`../.deps/` に `XRT` と `xrtNPUfromDLL/xrt_coreutil.lib` を置きます (`../setup_deps.ps1` で準備できます)。`XRT` だけは `../XRT` にも置けます。別の場所を使う場合は、初回のビルド前に環境変数 `IRODORI_FLM_ROOT` に FastFlowLM のフォルダーを、`IRODORI_NPU_DEPS_ROOT` に `XRT` と `xrtNPUfromDLL` が入るフォルダーを指定してください。CMake の `-D` でも同じ名前で指定できます。
 
 ```powershell
 cmake -B build-npu -A x64 -DIRODORI_NPU=ON
