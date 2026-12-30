@@ -71,23 +71,44 @@ void close_socket(Socket fd) {
 #endif
 }
 
-#ifdef _WIN32
-// After SD_SEND, unread request bytes can still make closesocket reset a 4xx response.
-// Drain them without letting a client keep a connection slot by continuing to write.
-void drain_rejected(SOCKET fd) {
+int receive(Socket fd, char * bytes, int size, std::chrono::steady_clock::time_point deadline) {
     using namespace std::chrono;
-    const auto deadline = steady_clock::now() + milliseconds(250);
-    WSAPOLLFD p{fd, POLLIN, 0};
+    for (;;) {
+        const auto ms = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        if (ms <= 0) return 0;
+#ifdef _WIN32
+        WSAPOLLFD p{(SOCKET) fd, POLLIN, 0};
+        if (WSAPoll(&p, 1, (int) ms) <= 0 || !(p.revents & POLLIN)) return 0;
+        return recv((SOCKET) fd, bytes, size, 0);
+#else
+        pollfd p{(int) fd, POLLIN, 0};
+        const int events = poll(&p, 1, (int) ms);
+        if (events < 0 && errno == EINTR) continue;
+        if (events <= 0 || !(p.revents & POLLIN)) return 0;
+        const ssize_t n = recv((int) fd, bytes, (size_t) size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        return (int) n;
+#endif
+    }
+}
+
+// An immediate close with unread input can reset the connection before the error reaches the client.
+// Bound the drain so a client cannot keep its slot by continuing to write.
+void finish_connection(Socket fd, bool unread) {
+#ifdef _WIN32
+    if (shutdown((SOCKET) fd, SD_SEND)) return;
+#else
+    if (shutdown((int) fd, SHUT_WR)) return;
+#endif
+    if (!unread) return;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     char discard[8192];
     for (size_t n = 0; n < kBody;) {
-        const auto ms = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
-        if (ms <= 0 || WSAPoll(&p, 1, (int) ms) <= 0 || !(p.revents & POLLIN)) return;
-        const int got = recv(fd, discard, (int) sizeof discard, 0);
+        const int got = receive(fd, discard, (int) std::min(sizeof discard, kBody - n), deadline);
         if (got <= 0) return;
         n += (size_t) got;
     }
 }
-#endif
 
 void output(Socket fd, const std::string & bytes) {
     for (size_t i = 0; i < bytes.size();) {
@@ -209,31 +230,10 @@ Request read_request(Socket fd, std::string & buffer, const Config & config, Rep
     using namespace std::chrono;
     const auto deadline = steady_clock::now() + seconds(kSeconds);
     const auto more = [&] {
-#ifdef _WIN32
-        WSAPOLLFD p{(SOCKET) fd, POLLIN, 0};
-#else
-        pollfd p{(int) fd, POLLIN, 0};
-#endif
         char bytes[8192];
-        for (;;) {
-            const auto ms = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
-            if (ms <= 0) throw Closed{};
-#ifdef _WIN32
-            const int events = WSAPoll(&p, 1, (int) ms);
-            if (events <= 0) throw Closed{};
-            const int n = recv((SOCKET) fd, bytes, (int) sizeof bytes, 0);
-            if (n <= 0) throw Closed{};
-#else
-            const int events = poll(&p, 1, (int) ms);
-            if (events < 0 && errno == EINTR) continue;
-            if (events <= 0) throw Closed{};
-            const ssize_t n = recv((int) fd, bytes, sizeof bytes, 0);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) throw Closed{};
-#endif
-            buffer.append(bytes, (size_t) n);
-            return;
-        }
+        const int n = receive(fd, bytes, sizeof bytes, deadline);
+        if (n <= 0) throw Closed{};
+        buffer.append(bytes, (size_t) n);
     };
     size_t end, checked = 0;
     while ((end = buffer.find("\r\n\r\n", checked > 3 ? checked - 3 : 0)) == buffer.npos) {
@@ -290,9 +290,7 @@ void connection(Socket fd, const Config & config, const Handler & handle) {
             reply.fail({500, "The request failed", "", "internal"});
         }
         if (reply.close) {
-#ifdef _WIN32
-            if (shutdown((SOCKET) fd, SD_SEND) == 0 && !read) drain_rejected((SOCKET) fd);
-#endif
+            finish_connection(fd, !read);
             return;
         }
     }
