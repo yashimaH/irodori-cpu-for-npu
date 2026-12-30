@@ -393,14 +393,19 @@ public:
                 const size_t xb = seqg::x_bytes((uint32_t) rows16, (uint32_t) chunk.k_pad);
                 const size_t xr = seqg::x_bytes((uint32_t) (R * 256), (uint32_t) chunk.k_pad);
                 const size_t ye = (size_t) rows16 * (size_t) chunk.n_pad;
-                grow_io(xr, (size_t) R * 256 * (size_t) chunk.n_pad);
+                const size_t written = (size_t) parts * xb;
+                const bool fresh = x_.size() < xr;
+                if (fresh) {
+                    x_ = io_app_->create_bo_buffer<uint8_t>(xr);
+                    // GEMM reads full rounds, but unused rows affect only discarded outputs.
+                    std::memset(x_.data() + written, 0, xr - written);
+                }
+                const size_t y_elems = (size_t) R * 256 * (size_t) chunk.n_pad;
+                if (y_.size() < y_elems) y_ = io_app_->create_bo_buffer<uint16_t>(y_elems);
 
                 const auto t0 = Clk::now();
                 pack_x_rows(x_.data(), chunk.split_a ? x_.data() + xb : nullptr, x, K, m0, r_cnt, (int) KC, mod);
-                if (xr > (size_t) parts * xb) {
-                    std::memset(x_.data() + (size_t) parts * xb, 0, xr - (size_t) parts * xb);
-                }
-                x_.sync_to_device_bytes(xr);
+                x_.sync_to_device_bytes(fresh ? xr : written);
                 const auto t1 = Clk::now();
 
                 {
@@ -435,11 +440,6 @@ private:
         seqg::call_t call{rounds, kc, nb, nb * seqg::BLOCK_COLS, /*act=*/0};
         seqg::gen_gemm(app->seq(), call);
         return *apps_.emplace(key, std::move(app)).first->second;
-    }
-
-    void grow_io(size_t x_bytes, size_t y_elems) {
-        if (x_.size() < x_bytes) x_ = io_app_->create_bo_buffer<uint8_t>(x_bytes);
-        if (y_.size() < y_elems) y_ = io_app_->create_bo_buffer<uint16_t>(y_elems);
     }
 
     void pack_chunk_weights(GroupChunk & chunk, const GroupWeight * weights) {

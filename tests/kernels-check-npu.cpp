@@ -1,5 +1,6 @@
 #include "kernels-check.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 
@@ -56,6 +57,22 @@ bool check_npu(const Kernels & fast, const Kernels & plain, Precision p) {
             ok = ok && pass;
         }
         if (s.count == 2) {
+            // Reuse the input buffer with fewer rounds and a different tail, including the split-activation layout.
+            constexpr int start = 13, rows = 37;
+            std::vector<float> slice[2];
+            LinearOut shorter[2];
+            for (int i = 0; i < s.count; i++) {
+                slice[i].resize(rows * out);
+                shorter[i] = {&packed[i], bias[i].data(), slice[i].data()};
+            }
+            const uint64_t previous = npu_completed_gemms();
+            fast.linear_group(x.data() + start * s.in, rows, shorter, s.count, &mod, work.data());
+            for (int i = 0; i < s.count; i++) {
+                if (npu_completed_gemms() == previous || !std::equal(slice[i].begin(), slice[i].end(), y[i].begin() + start * out)) {
+                    std::printf("FAILED: shorter NPU group did not reproduce output %d\n", i + 1);
+                    ok = false;
+                }
+            }
             // Reversing the group must use the original CPU weights, not the stacked buffer in the wrong order.
             std::swap(outputs[0], outputs[1]);
             const uint64_t done = npu_completed_gemms();
