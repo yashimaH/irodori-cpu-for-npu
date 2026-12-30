@@ -2,15 +2,18 @@
 
 ## コマンドのオプション
 
-`say` と `worker` に共通のオプションです。
+`say`、`worker`、`serve` の起動時に指定します。
 
 | オプション | 意味 |
 |---|---|
 | `--threads N` | 計算に使うスレッドの数。既定は物理コアの数で、cgroup の CPU の割り当て(`cpu.max`)があれば、それを切り上げた数まで。macOS では性能コアの数。制限が外から見えない環境では、少なくすると速くなる |
 | `--precision P[,部分=P]...` | DiT と codec の行列の積を計算する精度(`f32`、`bf16`、`int8`)。既定は `int8`。部分ごとに別の精度も選べる(下の「精度」を参照) |
+| `--cpu` | NPU 対応版でも CPU だけで合成する |
+| `--npu` | Windows の NPU 対応版で AMD XDNA2 を使う。初期化できなければ起動を中止する |
+| `--xclbin FILE` | NPU 対応版で使う `audio_gemm.xclbin` のパスを指定する |
 | `--low-memory` | 必要な重みを段階ごとに読み込み、使い終わったら手放す。メモリーは大きく減るが、遅くなる(下の「メモリーを減らす」を参照) |
 | `--parallel N` | `worker` と `serve` で、N 個のリクエストを同時に合成する。スレッドは N 組に等しく分ける。既定は1。重みは共有するので、増えるメモリーは1組あたり200 MiB ほど。コアの多い機械で全体の速さを上げるためのもので、1つのリクエストにかかる時間は延びる |
-| `--add-voice NAME=FILE` | `worker` で使う声を voice file から登録する。何度でも指定できる |
+| `--add-voice NAME=FILE` | `worker` と `serve` で使う声を voice file から登録する。何度でも指定できる |
 | `--voice FILE\|none` | `say` で使う声。`none` は声をモデルに任せる |
 | `--text TEXT`、`-o OUT.wav` | `say` が読むテキストと、書き出す WAVE ファイル |
 | `--original-audio FILE`、`--original-text TEXT` | `say` で、前の音声の WAVE ファイルと、その音声で話している言葉。両方を渡すと、`--text` をその続きとして読む |
@@ -68,6 +71,8 @@ irodori-cpu say irodori-tts-v5-mf --codec-decoder fast-24k --voice none --text "
 
 `--codec-decoder fast-24k` を付けると、初回に公式の重みから約 37 MB を取得して、モデルと同じ保存先に GGUF として置きます。Python は要りません。低い精度にすると音質が落ちるため、`--precision` の指定にかかわらず、この decoder は公式実装と同じ `f32` で計算します。
 
+手元に `fast-24k.gguf` がある場合は、モデルの GGUF と同じフォルダーに置き、起動時にモデルのファイル名をパスで指定してください。環境変数 `IRODORI_FAST_DECODER` にファイルのパスを指定すると、そちらが優先されます。
+
 モデルのオプションを調べるとき、`irodori-cpu options MODEL --json` は、追加で取得できる decoder の名前を `downloadable_codec_decoders` に返します。取得後は、その名前が `codec_decoder` の `choices` に移ります。オプションを調べるだけでは decoder を取得しません。
 
 `worker` や `serve` でリクエストごとに切り替えるときは、起動前に `irodori-cpu pull fast-24k` を実行してください。起動後は `"codec_decoder":"fast-24k"` を送ったときだけ使います。起動時に `--codec-decoder fast-24k` を付けた場合は、こちらが既定になります。
@@ -87,6 +92,22 @@ v5-Small だけが受け付けるもの:
 | `speaker_uncond_mode`、`speaker_kv_scale`、`speaker_kv_min_t`、`speaker_kv_max_layers` | 話者の条件の扱い |
 
 受け付けないオプションを渡すと、`unsupported` のエラーになります。型が違えば `invalid_argument`、範囲の外なら `out_of_range` です。
+
+## Windows で NPU を使う
+
+AMD XDNA2 と AVX-512 に対応した Windows x64 のパソコンで、Visual Studio の C++ 開発環境を使います。FastFlowLM のソース、XRT のヘッダーとライブラリー、Boost が必要です。
+
+`irodori-cpu` フォルダーを基準に、FastFlowLM は `../FastFlowLM` に置きます。`../../` に `XRT`、`xrtNPUfromDLL/xrt_coreutil.lib`、`boost_1_88_0` を置きます。`XRT` だけは `../XRT` にも置けます。別の場所を使う場合は、初回のビルド前に環境変数 `IRODORI_FLM_ROOT` に FastFlowLM のフォルダーを、`IRODORI_NPU_DEPS_ROOT` に残りの3つが入るフォルダーを指定してください。CMake の `-D` でも同じ名前で指定できます。
+
+```powershell
+cmake -B build-npu -A x64 -DIRODORI_NPU=ON
+cmake --build build-npu --config Release --target irodori-cpu
+.\build-npu\Release\irodori-cpu.exe serve irodori-tts-v5-mf --npu
+```
+
+`--npu` を省くと、起動時に NPU が使えれば NPU が、使えなければ CPU が選ばれます。起動時のログに `kernels: npu` と出れば NPU が選ばれています。`audio_gemm.xclbin` はビルド時に実行ファイルと同じフォルダーにコピーされます。別のファイルを使うときは `--xclbin` か環境変数 `IRODORI_NPU_XCLBIN` でパスを指定します。
+
+NPU で計算されるのは DiT の大きな行列の積だけです。この部分は `--precision` にかかわらず、8個の値で指数を共有する BFP16 で計算されます。短い入力や小さな行列には CPU が使われます。DiT 全体を指定した精度で計算するには `--cpu` を付けてください。
 
 ## 精度
 

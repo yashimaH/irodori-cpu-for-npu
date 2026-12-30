@@ -46,6 +46,8 @@ When a new release is out, `irodori-cpu update` installs it. Releases are signed
 
 On ARM it runs on kernels written for each CPU's instructions, fastest on an Apple M4 or later, which has SME2. On an x86 CPU without AVX-512 it runs on kernels written for AVX2: on two cores of a Zen 3, v5-Small-MF made about 2 seconds of speech a second at `int8`. It runs without AVX2 too, about 10 times slower. To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
 
+On Windows x64, install the C++ tools for Visual Studio and run `cmake -B build -A x64`, then `cmake --build build --config Release`. The executable is `build\Release\irodori-cpu.exe`. For AMD XDNA2, see [building and using the NPU version](docs/options.md#windows-で-npu-を使う) (in Japanese).
+
 ## Quick start
 
 ```sh

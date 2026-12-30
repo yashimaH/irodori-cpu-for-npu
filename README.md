@@ -46,6 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.
 
 ARM の CPU では、それぞれの CPU の命令に合わせたカーネルで動きます。いちばん速いのは SME2 のある Apple M4 以降です。x86 で AVX-512 のない CPU でも、AVX2 があればそのためのカーネルで動きます。Zen 3 の2コアでは、v5-Small-MF が `int8` で1秒あたり約2秒分の音声を作りました。AVX2 もない CPU でも動きますが、10倍ほど遅くなります。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
 
+Windows x64 では Visual Studio の C++ 開発環境で `cmake -B build -A x64`、`cmake --build build --config Release` の順に実行します。`build\Release\irodori-cpu.exe` ができます。AMD XDNA2 を使う場合は [NPU 対応版のビルドと使い方](docs/options.md#windows-で-npu-を使う)を参照してください。
+
 ## クイックスタート
 
 ```sh
