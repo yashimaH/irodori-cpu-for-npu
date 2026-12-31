@@ -46,6 +46,9 @@ const Kernels & avx512_kernels();
 namespace {
 
 constexpr float kLoScale = 256.0f;
+// On an HX 370 at 4 threads, a v5-Small-MF int8 step took 30.00 ms on AVX-512 and 29.79 with the NPU at 80 rows, but
+// 19.13 and 27.10 at 37 (2026-12-30): the device computes whole rounds of 256 rows. bench/npu-runs.py measures it.
+constexpr int kMinRows = 80;
 constexpr uint32_t kMaxNbPerChunk = 8;  // 128 * (1024 * 8) == 2^20 (DMA y round stride limit)
 
 std::string g_xclbin_override;
@@ -255,7 +258,7 @@ public:
         std::call_once(init_once_, [&]() {
             exact_a_ = env_truthy("IRODORI_NPU_EXACT") || env_truthy("IRODORI_NPU_EXACT_A");
             exact_w_ = env_truthy("IRODORI_NPU_EXACT") || env_truthy("IRODORI_NPU_EXACT_W");
-            min_rows_ = env_int("IRODORI_NPU_MIN_ROWS", 16);
+            min_rows_ = env_int("IRODORI_NPU_MIN_ROWS", kMinRows);
             prof_ = env_truthy("IRODORI_NPU_PROF");
 
             try {
@@ -293,6 +296,7 @@ public:
         return ready_;
     }
 
+    int min_rows() const { return min_rows_; }
     bool exact_a() const { return exact_a_; }
     bool exact_w() const { return exact_w_; }
 
@@ -408,9 +412,13 @@ public:
                 x_.sync_to_device_bytes(fresh ? xr : written);
                 const auto t1 = Clk::now();
 
+                Clk::time_point locked, built;
                 {
                     ArrayLockGuard arr_guard(array_mutex_);
-                    app_for((uint32_t) R, KC, NB)(y_, x_, chunk.w);
+                    locked = Clk::now();
+                    npu_app & app = app_for((uint32_t) R, KC, NB);
+                    built = Clk::now();
+                    app(y_, x_, chunk.w);
                 }
                 const auto t2 = Clk::now();
 
@@ -421,8 +429,8 @@ public:
 
                 if (prof_) {
                     auto ms = [](Clk::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
-                    std::fprintf(stderr, "[npu_gemm] M=%d K=%d N=%d R=%d KC=%u NB=%u: pack=%.2f npu=%.2f unpack=%.2f ms\n",
-                                 r_cnt, K, chunk.N, R, KC, NB, ms(t1 - t0), ms(t2 - t1), ms(t3 - t2));
+                    std::fprintf(stderr, "[npu_gemm] M=%d K=%d N=%d R=%d KC=%u NB=%u: pack=%.2f wait=%.2f build=%.2f npu=%.2f unpack=%.2f ms\n",
+                                 r_cnt, K, chunk.N, R, KC, NB, ms(t1 - t0), ms(locked - t1), ms(built - locked), ms(t2 - built), ms(t3 - t2));
                 }
             }
         }
@@ -609,7 +617,7 @@ private:
     std::string init_err_;
     bool exact_a_ = false;
     bool exact_w_ = false;
-    int min_rows_ = 16;
+    int min_rows_ = kMinRows;
     bool prof_ = false;
 
     std::unique_ptr<xrt::device> device_;
@@ -655,6 +663,7 @@ void npu_linear_group(const float * x, int64_t t, const LinearOut * outs, int n,
 
 void npu_set_xclbin(const std::string & path) { g_xclbin_override = path; }
 uint64_t npu_completed_gemms() { return g_completed_gemms; }
+int npu_min_rows() { return NpuEngine::instance().min_rows(); }
 
 Fit npu_fit(const Precisions & p, std::string & note) {
     if (env_truthy("IRODORI_NO_NPU")) {

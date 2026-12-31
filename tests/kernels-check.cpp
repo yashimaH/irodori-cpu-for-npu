@@ -378,6 +378,16 @@ int main() {
         }
     }
     if (!compared) std::printf("this CPU runs no set but the plain one; nothing to compare\n");
+#ifdef IRODORI_NPU
+    for (bool cpu_only : {false, true}) {
+        const bool wanted = !cpu_only && required && std::string(required) == "npu";
+        if (missing_npu || (required && *required && std::string(required) != "npu")) continue;
+        if ((std::string(select_kernels({Precision::Int8, Precision::Int8}, nullptr, cpu_only).name) == "npu") != wanted) {
+            std::printf("FAILED: the NPU must run when asked for and only then\n");
+            ok = false;
+        }
+    }
+#endif
     if (missing_npu) {
         std::printf("IRODORI_KERNELS=npu requested but no NPU test ran\n");
         ok = false;

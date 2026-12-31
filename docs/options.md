@@ -8,9 +8,9 @@
 |---|---|
 | `--threads N` | 計算に使うスレッドの数。既定は物理コアの数で、cgroup の CPU の割り当て(`cpu.max`)があれば、それを切り上げた数まで。macOS では性能コアの数。制限が外から見えない環境では、少なくすると速くなる |
 | `--precision P[,部分=P]...` | DiT と codec の行列の積を計算する精度(`f32`、`bf16`、`int8`)。既定は `int8`。部分ごとに別の精度も選べる(下の「精度」を参照) |
-| `--cpu` | NPU 対応版でも CPU だけで合成する |
+| `--cpu` | CPU だけで合成する(既定)。環境変数 `IRODORI_KERNELS=npu` があっても CPU を使う |
 | `--npu` | Windows の NPU 対応版で AMD XDNA2 を使う。DiT に `f32` を指定した場合や、NPU を初期化できない場合は起動を中止する |
-| `--xclbin FILE` | NPU 対応版で使う `audio_gemm.xclbin` のパスを指定する |
+| `--xclbin FILE` | `--npu` で使う `audio_gemm.xclbin` のパスを指定する |
 | `--low-memory` | 必要な重みを段階ごとに読み込み、使い終わったら手放す。メモリーは大きく減るが、遅くなる(下の「メモリーを減らす」を参照) |
 | `--parallel N` | `worker` と `serve` で、N 個のリクエストを同時に合成する。スレッドは N 組に等しく分ける。既定は1。重みは共有するので、増えるメモリーは1組あたり200 MiB ほど。コアの多い機械で全体の速さを上げるためのもので、1つのリクエストにかかる時間は延びる |
 | `--add-voice NAME=FILE` | `worker` と `serve` で使う声を voice file から登録する。何度でも指定できる |
@@ -105,15 +105,26 @@ cmake --build build-npu --config Release --target irodori-cpu
 .\build-npu\Release\irodori-cpu.exe serve irodori-tts-v5-mf --npu
 ```
 
-`--npu` を省くと、起動時に NPU が使えれば NPU が、使えなければ CPU が選ばれます。起動時のログに `kernels: npu` と出れば NPU が選ばれています。`audio_gemm.xclbin` はビルド時に実行ファイルと同じフォルダーにコピーされます。別のファイルを使うときは `--xclbin` か環境変数 `IRODORI_NPU_XCLBIN` でパスを指定します。
+NPU は `--npu` を付けたときだけ使われます。省くと、NPU 対応版でも CPU だけで合成します。起動時のログに `kernels: npu` と出れば NPU が選ばれています。`audio_gemm.xclbin` はビルド時に実行ファイルと同じフォルダーにコピーされます。別のファイルを使うときは `--xclbin` か環境変数 `IRODORI_NPU_XCLBIN` でパスを指定します。
 
-`serve` の `POST /v1/audio/speech` に `"npu": false` を指定すると、そのリクエストだけ CPU で合成します。次のリクエストには影響しません。省略した場合や `true` を指定した場合は起動時の設定に従います。`--cpu` で起動したサーバーでは常に CPU を使います。
+`serve` の `POST /v1/audio/speech` に `"npu": false` を指定すると、そのリクエストだけ CPU で合成します。次のリクエストには影響しません。省略した場合や `true` を指定した場合は起動時の設定に従います。`--npu` を付けずに起動したサーバーでは常に CPU を使います。
 
-DiT の精度が `int8` (既定) か `bf16` のとき、NPU は DiT の大きな行列の積を、8個の値で指数を共有する BFP16 で計算します。短い入力や小さな行列には CPU が使われます。DiT 全体を指定した精度で計算するには `--cpu` を付けてください。
+DiT の精度が `int8` (既定) か `bf16` のとき、NPU は DiT の大きな行列の積を、8個の値で指数を共有する BFP16 で計算します。短い入力や小さな行列には CPU が使われます。DiT 全体を指定した精度で計算するには、`--npu` を外してください。
 
-DiT に `f32` を指定すると、必要な精度を保つために CPU が選ばれます。`--npu --precision f32` は併用できません。NPU を使いながらコーデックを `f32` で動かすには、`--npu --precision f32,dit=bf16` を指定します。
+NPU では `f32` に必要な精度を保てないので、`--npu --precision f32` は併用できません。NPU を使いながらコーデックを `f32` で動かすには、`--npu --precision f32,dit=bf16` を指定します。
 
-短い音声では CPU のほうが速いことがあります。起動前に環境変数 `IRODORI_NPU_PROF` を `1` にすると、NPU で計算した行列の大きさと処理時間が標準エラー出力に記録されます。入力の行数は `M` です。`IRODORI_NPU_MIN_ROWS` に正の整数を指定すると、その行数に満たない積は CPU で計算されます。既定は16行です。切り替える行数を変えると、同じ乱数の種でも音声が変わることがあります。
+短い音声では CPU のほうが速いので、行数の少ない積は `--npu` を付けても CPU で計算されます。既定の境目は80行で、およそ3秒の音声にあたります。起動前に環境変数 `IRODORI_NPU_MIN_ROWS` に正の整数を指定すると、境目の行数を変えられます。境目を変えると、同じ乱数の種でも音声が変わることがあります。
+
+起動前に環境変数 `IRODORI_NPU_PROF` を `1` にすると、NPU で計算した行列の大きさと処理時間が標準エラー出力に記録されます。入力の行数は `M` です。
+
+CPU と NPU の速さが入れ替わる行数は、パソコンやスレッドの数で変わります。手元で測るには、NPU 対応版をすべてビルドしてから次のように実行します。モデルは GGUF ファイルのパスで指定します。
+
+```powershell
+cmake --build build-npu --config Release
+python bench/npu-runs.py npu.jsonl build-npu/Release MODEL.gguf --threads 4,12
+```
+
+スレッドの数ごとに、行数別の1ステップの時間と NPU が速くなる行数、文の長さ別の合成時間、同時に送ったときの時間、メモリーの最大値を表示します。
 
 ## 精度
 
