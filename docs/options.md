@@ -107,6 +107,8 @@ cmake --build build-npu --config Release --target irodori-cpu
 
 `--npu` を省くと、起動時に NPU が使えれば NPU が、使えなければ CPU が選ばれます。起動時のログに `kernels: npu` と出れば NPU が選ばれています。`audio_gemm.xclbin` はビルド時に実行ファイルと同じフォルダーにコピーされます。別のファイルを使うときは `--xclbin` か環境変数 `IRODORI_NPU_XCLBIN` でパスを指定します。
 
+`serve` の `POST /v1/audio/speech` に `"npu": false` を指定すると、そのリクエストだけ CPU で合成します。次のリクエストには影響しません。省略した場合や `true` を指定した場合は起動時の設定に従います。`--cpu` で起動したサーバーでは常に CPU を使います。
+
 DiT の精度が `int8` (既定) か `bf16` のとき、NPU は DiT の大きな行列の積を、8個の値で指数を共有する BFP16 で計算します。短い入力や小さな行列には CPU が使われます。DiT 全体を指定した精度で計算するには `--cpu` を付けてください。
 
 DiT に `f32` を指定すると、必要な精度を保つために CPU が選ばれます。`--npu --precision f32` は併用できません。NPU を使いながらコーデックを `f32` で動かすには、`--npu --precision f32,dit=bf16` を指定します。

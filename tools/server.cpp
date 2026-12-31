@@ -17,6 +17,9 @@
 #include <vector>
 
 #include "error.h"
+#ifdef IRODORI_NPU
+#include "kernels/npu_gemm.h"
+#endif
 #include "models.h"
 #include "parallel.h"
 #include "path-env.h"
@@ -238,6 +241,13 @@ void speech(const std::string & body, http::Reply & reply, const Models & models
     const auto input = take(fields, "input", "");
     if (input.empty()) throw RequestError("invalid_argument", "A speech request needs input", "input");
     if (decode_utf8(input).size() > 4096) throw RequestError("out_of_range", "input takes at most 4096 characters", "input");
+    const auto npu = fields.extract("npu");
+    if (npu && !std::holds_alternative<bool>(npu.mapped())) {
+        throw RequestError("invalid_argument", "npu takes a boolean", "npu");
+    }
+#ifdef IRODORI_NPU
+    const NpuRequestScope scope(!npu || std::get<bool>(npu.mapped()));
+#endif
     const auto format = take(fields, "response_format", "mp3");
     const auto stream = take(fields, "stream_format", "audio");
     if (stream != "audio" && stream != "sse") throw RequestError("invalid_argument", "stream_format takes audio or sse", "stream_format");

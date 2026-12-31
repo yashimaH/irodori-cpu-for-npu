@@ -214,6 +214,7 @@ def controls(port):
             ("voice_caption", "a", "unsupported"), ("original_audio", "x", "invalid_argument"),
             ("original_audio", 42, "invalid_argument"), ("typo", None, "unsupported"),
             ("another", True, "unsupported"), ("text", "a", "unsupported"), ("stream_format", "json", "invalid_argument"),
+            ("npu", "false", "invalid_argument"),
             ("sample_rate", 48000, "invalid_argument"), ("response_format", "bad", "unsupported"),
         ]:
             error(request(conn, body={**BASE, name: value}), code=code, param=name)

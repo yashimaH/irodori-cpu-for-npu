@@ -364,7 +364,7 @@ public:
     }
 
     bool run_group(const float * x, int64_t rows, const LinearOut * outs, int n, const RmsModulate * mod) {
-        if (rows < min_rows_ || n <= 0) return false;
+        if (!NpuRequestScope::enabled() || rows < min_rows_ || n <= 0) return false;
         auto * entry = static_cast<GroupEntry *>(outs[0].w->extra.get());
         if (!entry || (int) entry->weights.size() != n) return false;
         for (int i = 0; i < n; i++) {
@@ -633,7 +633,7 @@ void npu_pack(const Source & w, Format format, Packed & p) {
 }
 
 void npu_prepare_group(const GroupWeight * weights, int n) {
-    NpuEngine::instance().prepare_group(weights, n);
+    if (NpuRequestScope::enabled()) NpuEngine::instance().prepare_group(weights, n);
 }
 
 void npu_conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) {
