@@ -274,6 +274,11 @@ int serve(int argc, char ** argv) {
         }
         const char * why = nullptr;
         const Kernels kernels = command == "options" ? plain_kernels() : select_kernels(o.precision, &why, o.force_cpu);
+#ifdef IRODORI_NPU
+        if (!o.xclbin.empty() && command != "options" && !o.force_cpu && std::string(kernels.name) != "npu") {
+            throw std::runtime_error("--xclbin needs --npu, without which the CPU runs everything");
+        }
+#endif
         const std::string lanes =
             o.parallel > 1 ? ", " + std::to_string(o.parallel) + " syntheses at once on " + std::to_string(lane_threads(o.parallel)) + " threads each" : "";
         if (command != "options") {

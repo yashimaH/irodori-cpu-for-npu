@@ -227,10 +227,11 @@ struct KernelSet {
 const std::vector<KernelSet> & kernel_sets();
 
 /**
- * The fastest set this CPU runs every part of `p` on, or the one IRODORI_KERNELS names; `why` says which and why. A CPU
+ * The fastest CPU set that runs every part of `p`, or the one IRODORI_KERNELS names; `why` says which and why. A CPU
  * that has a set's base instructions but not what a part needs (AVX512_BF16, AVX512_VNNI) runs the next set that has
  * it, and `why` names what the faster one lacks; it is refused rather than run on the plain kernels. Its products run
- * at the DiT's precision; kernels_at() gives each part its own. CPU-only jobs ignore an inherited NPU selection.
+ * at the DiT's precision; kernels_at() gives each part its own. The NPU runs only when
+ * IRODORI_KERNELS names it, which `cpu_only` ignores.
  */
 Kernels select_kernels(const Precisions & p, const char ** why = nullptr, bool cpu_only = false);
 

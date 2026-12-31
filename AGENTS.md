@@ -51,7 +51,11 @@ Build with `cmake -B build && cmake --build build -j`.
 
 - x86, tried in this order: `amx`, `avx512`, `avx512-vnni`, `avx512-skx`, `avx-vnni`, `avx2`. ARM: `sme`, `i8mm`,
   `dotprod`, `neon`. A CPU that runs none of them runs plain, and the log says so. `IRODORI_KERNELS=<name>` forces one.
-- Every set computes what plain computes: int8 to the bit, f32 and bf16 within `kernels-check`'s bounds.
+- Every CPU set computes what plain computes: int8 to the bit, f32 and bf16 within `kernels-check`'s bounds.
+- `npu` (a Windows build with `-DIRODORI_NPU=ON`) sends the DiT's large products to an AMD XDNA2 as BFP16 and leaves the
+  rest to `avx512`. It rounds differently from `--precision`, so it never runs unless `--npu` or `IRODORI_KERNELS=npu`
+  asks for it. Without the device CI cannot test it: run `kernels-check` with `IRODORI_KERNELS=npu`, once more with
+  `IRODORI_NPU_EXACT=1`, and `tests/serve-npu-check.py`; `bench/npu-runs.py` times it against the CPU.
 - A set's instructions must stay in its own files. On Linux `add_isa` in CMakeLists.txt links each x86 family into one
   object with local symbols, and `tests/isa-audit.py` fails a build where they leak. 0.1.8 stopped with SIGILL on CPUs
   without AVX-512 because they did.

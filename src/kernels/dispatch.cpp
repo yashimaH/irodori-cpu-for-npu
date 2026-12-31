@@ -390,7 +390,8 @@ Kernels select_kernels(const Precisions & p, const char ** why, bool cpu_only) {
     } else {
         std::string lacks_set, lacks_part;
         for (const KernelSet & s : kernel_sets()) {
-            if (cpu_only && std::string(s.name) == "npu") continue;
+            // BFP16 rounds differently, and short speech runs slower on the device, so only a request selects it.
+            if (std::string(s.name) == "npu") continue;
             const Fit fit = s.fit(p, note);
             if (fit == Fit::Runs) {
                 chosen = &s;
